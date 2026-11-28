@@ -2,7 +2,7 @@ import time
 import requests
 from datetime import datetime
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID
-from database import init_db, generate_hash, is_already_published, is_post_already_published, mark_as_published
+from database import init_db, generate_hash, is_already_published, mark_as_published
 from templates import build_telegram_post, filter_unique_trades
 from scraper import fetch_player_news
 
@@ -31,9 +31,19 @@ def send_telegram_message(text: str, retries: int = 3) -> bool:
             print(f"[!] Telegram вернул статус {resp.status_code}: {resp.text}")
         except Exception as e:
             print(f"[!] Попытка {attempt}/{retries}: сбой связи с Telegram ({e})")
-            time.sleep(2)  # Пауза перед повторной попыткой
+            time.sleep(2)
             
     return False
+
+def is_too_old(source_date_str: str, max_days: int = 3) -> bool:
+    """Проверяет, не является ли новость устаревшей (старше 3 дней)."""
+    if not source_date_str:
+        return False
+    try:
+        post_dt = datetime.strptime(source_date_str, "%b %d, %Y")
+        return (datetime.utcnow() - post_dt).days > max_days
+    except Exception:
+        return False
 
 def main():
     print("[*] Инициализация базы данных...")
@@ -42,52 +52,52 @@ def main():
     print("[*] Сканирование DailyFaceoff...")
     raw_news = fetch_player_news()
     
-    # Фильтруем дубликаты мега-обменов
     news_list = filter_unique_trades(raw_news)
     print(f"[*] Найдено новостей на странице: {len(news_list)}")
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = datetime.utcnow().strftime("%b %d, %Y")
 
-    # Разворачиваем: старые первыми, свежие последними
     for item in reversed(news_list):
-        if item.get("category") in ["Goalie Start", "Line Change"]:
-            n_hash = generate_hash(item["player"], item["category"], today_str)
-        else:
-            n_hash = generate_hash(item["player"], item["team"], item["text"])
+        source_date = item.get("source") or today_str
 
-        # Проверка по базе данных
+        # Отсекаем заведомо старые посты, чтобы они никогда не просочились в канал
+        if item.get("source") and is_too_old(item["source"], max_days=3):
+            continue
+
+        # Умный ключ для базы:
+        # 1) Используем реальную дату новости с сайта (source_date), чтобы:
+        #    - в полночь не было дублей вчерашних постов;
+        #    - при повторной травме через месяц дата была новой, и пост ОПУБЛИКОВАЛСЯ!
+        if item.get("category") == "Goalie Start":
+            n_hash = generate_hash(item["player"], "Goalie Start", source_date)
+        else:
+            n_hash = generate_hash(item["player"], item["category"], item["text"], source_date)
+
         if is_already_published(n_hash):
             continue
 
-        # Создание публикации
         post_text = build_telegram_post(
             player=item["player"],
             pos_en=item["position"],
             team=item["team"],
             category=item["category"],
             text=item["text"],
-            source=item["source"]
+            source=source_date
         )
 
-        # Пропускаем, если шаблон вернул None
         if not post_text:
             print(f"[-] Пропущено (не подошло под формат): {item['player']} ({item['category']})")
             continue
 
-        # Проверка по базе данных на дубликат готового поста
-        if is_post_already_published(post_text):
-            print(f"[-] Пропущено (дубль поста): {item['player']} ({item['category']})")
-            continue
-
-        # Публикуем
         print(f"[+] Публикация новости: {item['player']} ({item['category']})")
         success = send_telegram_message(post_text)
 
         if success:
-            mark_as_published(n_hash, item["player"], item["category"], post_text)
-            time.sleep(2)  # Защита от лимитов Telegram
+            mark_as_published(n_hash, item["player"], item["category"])
+            print(f"[✓] Опубликовано в Telegram: {item['player']}")
+            time.sleep(2)
         else:
-            print(f"[!] Не удалось опубликовать: {item['player']}")
+            print(f"[!] Не удалось опубликовать в Telegram: {item['player']}")
 
 if __name__ == "__main__":
     main()
