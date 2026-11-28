@@ -22,16 +22,12 @@ def _clean_team_name(raw_team: str) -> str:
     if "|" in raw_team:
         raw_team = raw_team.split("|")[-1]
     t = raw_team.strip(" |•-")
-    # Срезаем 2-4 заглавные буквы в конце строки (SEA, PHI, NYR, SJS и т.д.)
     t = re.sub(r"\s+[A-Z]{2,4}$", "", t).strip()
     return t
 
 
 def _extract_header_info(article) -> tuple[str, str, str, object]:
-    """
-    Читает строго блок <div class="flex flex-row items-end gap-1">:
-    'Philipp Grubauer (Goalie) ( G ) | Seattle Kraken SEA' -> ('Philipp Grubauer', 'Goalie', 'Seattle Kraken', header_div)
-    """
+    """Читает строго блок <div class="flex flex-row items-end gap-1">."""
     header_div = article.find(
         "div",
         class_=lambda c: c and all(x in c for x in ["flex", "flex-row", "items-end", "gap-1"]),
@@ -59,10 +55,9 @@ def _extract_header_info(article) -> tuple[str, str, str, object]:
     return "", "", "", header_div
 
 
-def _extract_category(article, content_div, header_div) -> str:
-    """Находит категорию новости (Injury, Goalie Start, Line Change и т.д.)."""
-    search_root = content_div if content_div else article
-    for el in search_root.find_all(["span", "div", "p"]):
+def _extract_category(article, header_div) -> str:
+    """Ищет категорию новости по всему блоку <article>."""
+    for el in article.find_all(["span", "div", "p", "a"]):
         if header_div and (el == header_div or el in header_div.descendants):
             continue
         txt = el.get_text(" ", strip=True)
@@ -72,11 +67,15 @@ def _extract_category(article, content_div, header_div) -> str:
     return "News"
 
 
+def _extract_source_date(article) -> str:
+    """Извлекает дату публикации из строки Source (например, 'Nov 28, 2026')."""
+    full_txt = article.get_text(" ", strip=True)
+    m = re.search(r"\b([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\b", full_txt)
+    return m.group(1) if m else ""
+
+
 def _extract_bold_headline(article, content_div, header_div, player: str) -> str:
-    """
-    Читает строго <span class="font-bold"> внутри основного блока новости,
-    игнорируя имя игрока в шапке и весь длинный текст ниже.
-    """
+    """Читает строго <span class="font-bold"> внутри основного блока новости."""
     search_root = content_div if content_div else article
 
     for sp in search_root.find_all("span", class_=lambda c: c and "font-bold" in c):
@@ -97,7 +96,7 @@ def _extract_bold_headline(article, content_div, header_div, player: str) -> str
 
 
 def fetch_player_news() -> List[Dict[str, str]]:
-    """Скачивает и парсит новости с DailyFaceoff строго по двум целевым блокам."""
+    """Скачивает и парсит новости с DailyFaceoff."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -135,7 +134,8 @@ def fetch_player_news() -> List[Dict[str, str]]:
         if not headline:
             continue
 
-        category = _extract_category(article, content_div, header_div)
+        category = _extract_category(article, header_div)
+        source_date = _extract_source_date(article)
 
         news_list.append(
             {
@@ -144,7 +144,7 @@ def fetch_player_news() -> List[Dict[str, str]]:
                 "team": team,
                 "category": category,
                 "text": headline,
-                "source": "",
+                "source": source_date,
             }
         )
 
