@@ -25,9 +25,12 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_posted_news_post_hash ON posted_news (post_hash)")
         conn.commit()
 
-def generate_hash(player: str, team: str, text: str) -> str:
-    """Генерирует уникальный цифровой отпечаток новости"""
-    raw_key = f"{player.strip().lower()}_{team.strip().lower()}_{text.strip()[:60].lower()}"
+def generate_hash(*args) -> str:
+    """Генерирует уникальный цифровой отпечаток новости (поддерживает любое число аргументов)"""
+    if len(args) == 3:
+        raw_key = f"{str(args[0]).strip().lower()}_{str(args[1]).strip().lower()}_{str(args[2]).strip()[:60].lower()}"
+    else:
+        raw_key = "|".join(str(x).strip().lower() for x in args)
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 def generate_post_hash(post_text: str) -> str:
@@ -41,16 +44,23 @@ def is_already_published(news_hash: str) -> bool:
         cursor.execute("SELECT 1 FROM posted_news WHERE news_hash = ?", (news_hash,))
         return cursor.fetchone() is not None
 
-def is_post_already_published(post_text: str) -> bool:
-    """Проверяет, был ли уже опубликован такой готовый пост в Telegram"""
+def is_post_already_published(post_text: str, days_window: int = 7) -> bool:
+    """
+    Проверяет, публиковался ли такой готовый пост за последние days_window дней.
+    Это защищает от дублей на неделе, но разрешает новую травму через месяц.
+    """
     if not post_text:
         return False
     post_hash = generate_post_hash(post_text)
     with sqlite3.connect(DB_FILE) as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT 1 FROM posted_news WHERE post_hash = ? OR post_text = ?",
-            (post_hash, post_text)
+            """
+            SELECT 1 FROM posted_news
+            WHERE (post_hash = ? OR post_text = ?)
+              AND created_at >= datetime('now', ?)
+            """,
+            (post_hash, post_text, f"-{days_window} days")
         )
         return cursor.fetchone() is not None
 
