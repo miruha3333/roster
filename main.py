@@ -2,7 +2,13 @@ import time
 import requests
 from datetime import datetime
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID
-from database import init_db, generate_hash, is_already_published, mark_as_published
+from database import (
+    init_db,
+    generate_hash,
+    is_already_published,
+    is_post_already_published,
+    mark_as_published,
+)
 from templates import build_telegram_post, filter_unique_trades
 from scraper import fetch_player_news
 
@@ -60,14 +66,11 @@ def main():
     for item in reversed(news_list):
         source_date = item.get("source") or today_str
 
-        # Отсекаем заведомо старые посты, чтобы они никогда не просочились в канал
+        # Пропускаем старые новости (старше 3 дней)
         if item.get("source") and is_too_old(item["source"], max_days=3):
             continue
 
-        # Умный ключ для базы:
-        # 1) Используем реальную дату новости с сайта (source_date), чтобы:
-        #    - в полночь не было дублей вчерашних постов;
-        #    - при повторной травме через месяц дата была новой, и пост ОПУБЛИКОВАЛСЯ!
+        # Уникальный хеш с привязкой к дате публикации на сайте
         if item.get("category") == "Goalie Start":
             n_hash = generate_hash(item["player"], "Goalie Start", source_date)
         else:
@@ -89,11 +92,17 @@ def main():
             print(f"[-] Пропущено (не подошло под формат): {item['player']} ({item['category']})")
             continue
 
+        # Вторая проверка: если точно такой же текст поста уже выходил в последние 7 дней — пропускаем
+        if is_post_already_published(post_text, days_window=7):
+            print(f"[-] Пропущен дубль (уже выходил за последние 7 дней): {item['player']}")
+            mark_as_published(n_hash, item["player"], item["category"], post_text)
+            continue
+
         print(f"[+] Публикация новости: {item['player']} ({item['category']})")
         success = send_telegram_message(post_text)
 
         if success:
-            mark_as_published(n_hash, item["player"], item["category"])
+            mark_as_published(n_hash, item["player"], item["category"], post_text)
             print(f"[✓] Опубликовано в Telegram: {item['player']}")
             time.sleep(2)
         else:
