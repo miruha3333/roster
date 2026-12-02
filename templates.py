@@ -41,8 +41,8 @@ TEAMS_CLEAN = {
     "montreal": "Montreal Canadiens", "canadiens": "Montreal Canadiens",
     "nashville": "Nashville Predators", "predators": "Nashville Predators",
     "new jersey": "New Jersey Devils", "devils": "New Jersey Devils",
-    "islanders": "New York Islanders", "ny islanders": "New York Islanders",
-    "rangers": "New York Rangers", "ny rangers": "New York Rangers", "new york": "New York Rangers",
+    "new york islanders": "New York Islanders", "islanders": "New York Islanders", "ny islanders": "New York Islanders",
+    "new york rangers": "New York Rangers", "rangers": "New York Rangers", "ny rangers": "New York Rangers", "new york": "New York Rangers",
     "ottawa": "Ottawa Senators", "senators": "Ottawa Senators",
     "philadelphia": "Philadelphia Flyers", "flyers": "Philadelphia Flyers",
     "pittsburgh": "Pittsburgh Penguins", "penguins": "Pittsburgh Penguins",
@@ -79,7 +79,7 @@ NUM_WORDS = {
 }
 
 CATEGORY_HEADERS = {
-    "injury", "line change", "goalie start", "send down", "call up", 
+    "injury", "line change", "goalie start", "send down", "call up",
     "trade", "signing", "waiver move", "roster moves", "source:"
 }
 
@@ -98,6 +98,7 @@ AI_SYSTEM_PROMPT = """
 Допустимые форматы для строки 2:
 - ❌ Запас: останется в запасе [в день]
 - 🟢 Состав: возвращается в состав [в день]
+- ✅ Готовность: сыграет [в день]
 - ⭐️ Дебют: проведёт свой дебютный матч в карьере в НХЛ [в день]
 - 🥅 Вратари: станет основным вратарем [в день] ИЛИ вероятно будет стартовым вратарем [в день]
 - 🚫 Список травмированных: внесен в список травмированных (IR) ИЛИ внесен в долгосрочный список травмированных (LTIR)
@@ -115,7 +116,6 @@ AI_SYSTEM_PROMPT = """
 """
 
 def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -> Optional[str]:
-    """Нейросеть видит ТОЛЬКО одну строчку заголовка без соперников и воды"""
     if not ai_client:
         return None
 
@@ -192,9 +192,9 @@ def filter_unique_trades(posts_data: List[Dict[str, Any]]) -> List[Dict[str, Any
         text_low = text_raw.lower()
         if item.get("category") == "Trade" or "acquired" in text_low:
             clubs = []
-            for k, full in TEAMS_CLEAN.items():
-                if k in text_low and full not in clubs:
-                    clubs.append(full)
+            for k in sorted(TEAMS_CLEAN.keys(), key=len, reverse=True):
+                if k in text_low and TEAMS_CLEAN[k] not in clubs:
+                    clubs.append(TEAMS_CLEAN[k])
             if len(clubs) >= 2:
                 trade_id = tuple(sorted(clubs[:2]))
                 if trade_id not in unique_trades or len(text_raw) > len(unique_trades[trade_id]["text"]):
@@ -260,8 +260,9 @@ def build_telegram_post(
 
     inj = get_injury_type(clean)
     hide_inj = any(k in low for k in [
-        "regular jersey", "full participant", "season debut", "will play", 
-        "in the lineup", "non-contact", "draw into", "draw back", 
+        "regular jersey", "full participant", "season debut", "will play",
+        "expected to play", "likely to play", "slated to play", "set to play", "cleared to play",
+        "on the ice for warmups", "in the lineup", "non-contact", "draw into", "draw back", 
         "return to the lineup", "will return", "expected to return", "set to return",
         "returns vs", "returns on", "scratch", "recalled", "assigned", "loaned", "reassigned",
         "contract", "signed", "deal", "acquired", "trade", "waiver", "claimed", 
@@ -283,7 +284,7 @@ def build_telegram_post(
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
 
-    # ==================== 3. ЗВЕНЬЯ: ЗАПАС ИЛИ ВОЗВРАЩЕНИЕ В СОСТАВ ====================
+    # ==================== 3. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ (ТРУБА, ДАК) ====================
     elif "scratch" in low or "press box" in low:
         event_type, emoji, act = "scratch", "❌", f"останется в запасе{day_str}"
 
@@ -294,7 +295,10 @@ def build_telegram_post(
     ]):
         event_type, emoji, act = "lineup_return", "🟢", f"возвращается в состав{day_str}"
 
-    elif ("will play" in low or ("in the" in low and "lineup" in low)) and "not play" not in low and "won't play" not in low:
+    elif any(k in low for k in [
+        "will play", "expected to play", "likely to play", "slated to play",
+        "set to play", "cleared to play", "in the lineup"
+    ]) and not any(neg in low for neg in ["not play", "won't play", "unlikely to play", "doubtful to play"]):
         event_type, emoji, act = "will_play", "✅", f"сыграет{day_str}"
 
     # ==================== 4. СТАРТОВЫЕ ВРАТАРИ ====================
@@ -311,7 +315,7 @@ def build_telegram_post(
         elif category == "Goalie Start":
             event_type, emoji, act = "goalie_probable", "🥅", f"вероятно будет стартовым вратарем{day_str}"
 
-    # ==================== 5. ВОЗВРАЩЕНИЕ ИЗ ТРАВМЫ / АКТИВАЦИЯ ИЗ IR (FROM / OFF) ====================
+    # ==================== 5. ВОЗВРАЩЕНИЕ ИЗ ТРАВМЫ / АКТИВАЦИЯ ИЗ IR ====================
     elif any(k in low for k in [
         "activated from ir", "activated off ir",
         "activated from ltir", "activated off ltir",
@@ -375,11 +379,14 @@ def build_telegram_post(
         if claim_match_direct or claim_match_inv:
             m = claim_match_direct if claim_match_direct else claim_match_inv
             who_claimed_raw, who_got, from_c_raw = m.groups()
-            for k, full in TEAMS_CLEAN.items():
+            for k in sorted(TEAMS_CLEAN.keys(), key=len, reverse=True):
                 if k in who_claimed_raw.lower():
-                    team = full
+                    team = TEAMS_CLEAN[k]
+                    break
+            for k in sorted(TEAMS_CLEAN.keys(), key=len, reverse=True):
                 if k in from_c_raw.lower():
-                    from_c_raw = full
+                    from_c_raw = TEAMS_CLEAN[k]
+                    break
             event_type = f"waiver_claim:{from_c_raw.lower()}:{team.lower()}"
             emoji, act = "📋", f"забран с драфта отказов у «{from_c_raw.strip()}»{day_str}"
         elif "unconditional waivers" in low or "contract termination" in low:
@@ -389,7 +396,7 @@ def build_telegram_post(
             event_type = "cleared_assigned"
             dest = extract_farm_team(clean, action="to")
             emoji, act = "⬇️", f"прошёл драфт отказов и отправлен в {dest} (AHL)"
-        elif "placed on waivers" in low or "placing" in low and "waivers" in low:
+        elif "placed on waivers" in low or ("placing" in low and "waivers" in low):
             event_type = "waiver_placed"
             emoji, act = "⚠️", f"выставлен на драфт отказов (waivers){day_str}"
 
@@ -401,11 +408,14 @@ def build_telegram_post(
             acq_raw, got_raw, from_raw, for_raw = t_match.groups()
             acq_team = team
             from_team = "клуба соперника"
-            for k, full in TEAMS_CLEAN.items():
+            for k in sorted(TEAMS_CLEAN.keys(), key=len, reverse=True):
                 if k in acq_raw.lower():
-                    acq_team = full
+                    acq_team = TEAMS_CLEAN[k]
+                    break
+            for k in sorted(TEAMS_CLEAN.keys(), key=len, reverse=True):
                 if k in from_raw.lower():
-                    from_team = full
+                    from_team = TEAMS_CLEAN[k]
+                    break
 
             got_clean = clean_trade_assets(got_raw)
             for_clean = clean_trade_assets(for_raw)
@@ -417,9 +427,18 @@ def build_telegram_post(
                 team = from_team
                 emoji, act = "🔄", f"обменян в {acq_team} на {got_clean}"
 
-    # ==================== 12. ПОДПИСАНИЯ КОНТРАКТОВ (SIGNINGS) ====================
+    # ==================== 12. ПОДПИСАНИЯ КОНТРАКТОВ (С ОПРЕДЕЛЕНИЕМ НОВОГО КЛУБА) ====================
     elif any(k in low for k in ["contract", "deal", "extension", "signed"]) and "claim" not in low:
         event_type = "signing"
+        # Если в тексте контракта прямо указан клуб (например, "with the Seattle Kraken"), берем его!
+        with_match = re.search(r"with\s+(?:the\s+)?([a-z\s\.\-]+)", low)
+        if with_match:
+            with_raw = with_match.group(1)
+            for k in sorted(TEAMS_CLEAN.keys(), key=len, reverse=True):
+                if k in with_raw:
+                    team = TEAMS_CLEAN[k]
+                    break
+
         y_match = re.search(r"(\d+|one|two|three|four|five|six|seven|eight)-year", low)
         years_str = ""
         if y_match:
@@ -447,8 +466,13 @@ def build_telegram_post(
         match_str = f" перед матчем{day_str}" if day else " перед игрой"
         emoji, act = "🤔", f"Решение по участию будет принято{match_str}"
 
-    # ==================== 14. НЕ СЫГРАЕТ / OUT / DAY-TO-DAY ====================
-    elif any(k in low for k in ["remain out", "is out", "will not play", "won't play", "will not suit up", "won't suit up", "ruled out", "sidelined with", "out indefinitely", "out tonight"]):
+    # ==================== 14. НЕ СЫГРАЕТ / OUT / DAY-TO-DAY (БРАТТ: EXPECTED TO BE OUT) ====================
+    elif any(k in low for k in [
+        "remain out", "is out", "will be out", "expected to be out", "likely to be out",
+        "slated to be out", "set to be out", "will not play", "won't play",
+        "will not suit up", "won't suit up", "ruled out", "sidelined with",
+        "out indefinitely", "out tonight"
+    ]):
         event_type = "out"
         dt = " (day-to-day)" if "day-to-day" in low else ""
         emoji, act = "⛔", f"не сыграет{day_str}{dt}"
