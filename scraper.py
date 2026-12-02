@@ -1,39 +1,152 @@
-name: DailyFaceoff Auto-Poster
+import re
+import requests
+from bs4 import BeautifulSoup
+from typing import List, Dict
 
-on:
-  schedule:
-    - cron: '*/20 * * * *'
-  workflow_dispatch:
+URL = "https://www.dailyfaceoff.com/hockey-player-news"
 
-jobs:
-  run-scraper:
-    runs-on: ubuntu-latest
+KNOWN_CATEGORIES = [
+    "Goalie Start",
+    "Line Change",
+    "Waiver Move",
+    "Send Down",
+    "Call Up",
+    "Injury",
+    "Signing",
+    "Trade",
+]
 
-    steps:
-      - name: Проверка репозитория
-        uses: actions/checkout@v4
 
-      - name: Установка Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+def _clean_team_name(raw_team: str) -> str:
+    """Убирает разделители и мобильную аббревиатуру в конце (например, 'Seattle Kraken SEA' -> 'Seattle Kraken')."""
+    if "|" in raw_team:
+        raw_team = raw_team.split("|")[-1]
+    t = raw_team.strip(" |•-")
+    t = re.sub(r"\s+[A-Z]{2,4}$", "", t).strip()
+    return t
 
-      - name: Установка зависимостей
-        run: |
-          pip install -r requirements.txt
 
-      - name: Запуск парсера
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
-          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          python main.py
+def _extract_header_info(article) -> tuple[str, str, str, object]:
+    """Читает строго блок <div class="flex flex-row items-end gap-1">."""
+    header_div = article.find(
+        "div",
+        class_=lambda c: c and all(x in c for x in ["flex", "flex-row", "items-end", "gap-1"]),
+    )
 
-      - name: Сохранение базы данных в репозиторий
-        run: |
-          git config --global user.name "GitHub Actions Bot"
-          git config --global user.email "actions@github.com"
-          git add news.db
-          git diff --staged --quiet || (git commit -m "chore: обновить базу данных новостей" && git push)
+    if header_div:
+        raw_header = header_div.get_text(" ", strip=True)
+
+        if "|" in raw_header:
+            left_part, right_part = raw_header.split("|", 1)
+            m_left = re.match(r"^(.+?)\s*\(([^)]+)\)", left_part.strip())
+            if m_left:
+                player = m_left.group(1).strip()
+                position = m_left.group(2).strip()
+                team = _clean_team_name(right_part)
+                return player, position, team, header_div
+        else:
+            m = re.match(r"^(.+?)\s*\(([^)]+)\)(?:\s*\([^)]+\))?\s*(.+)$", raw_header)
+            if m:
+                player = m.group(1).strip()
+                position = m.group(2).strip()
+                team = _clean_team_name(m.group(3))
+                return player, position, team, header_div
+
+    return "", "", "", header_div
+
+
+def _extract_category(article, header_div) -> str:
+    """Ищет категорию новости по всему блоку <article>."""
+    for el in article.find_all(["span", "div", "p", "a"]):
+        if header_div and (el == header_div or el in header_div.descendants):
+            continue
+        txt = el.get_text(" ", strip=True)
+        for cat in KNOWN_CATEGORIES:
+            if txt.lower() == cat.lower():
+                return cat
+    return "News"
+
+
+def _extract_source_date(article) -> str:
+    """Извлекает дату публикации из строки Source (например, 'Nov 28, 2026')."""
+    full_txt = article.get_text(" ", strip=True)
+    m = re.search(r"\b([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\b", full_txt)
+    return m.group(1) if m else ""
+
+
+def _extract_bold_headline(article, content_div, header_div, player: str) -> str:
+    """Читает строго <span class="font-bold"> внутри основного блока новости."""
+    search_root = content_div if content_div else article
+
+    for sp in search_root.find_all("span", class_=lambda c: c and "font-bold" in c):
+        if header_div and (sp == header_div or sp in header_div.descendants):
+            continue
+
+        txt = sp.get_text(" ", strip=True)
+        if not txt:
+            continue
+        if player and txt.lower() == player.lower():
+            continue
+        if any(txt.lower() == cat.lower() for cat in KNOWN_CATEGORIES):
+            continue
+
+        return txt
+
+    return ""
+
+
+def fetch_player_news() -> List[Dict[str, str]]:
+    """Скачивает и парсит новости с DailyFaceoff."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+
+    try:
+        response = requests.get(URL, headers=headers, timeout=15)
+        print(f"[*] Статус ответа сайта: {response.status_code}")
+        if response.status_code != 200:
+            return []
+    except Exception as e:
+        print(f"[!] Ошибка запроса к сайту: {e}")
+        return []
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    articles = soup.find_all("article")
+    print(f"[*] Найдено блоков <article> на странице: {len(articles)}")
+
+    news_list: List[Dict[str, str]] = []
+
+    for article in articles:
+        player, position, team, header_div = _extract_header_info(article)
+        if not player or not team:
+            continue
+
+        content_div = article.find(
+            "div",
+            class_=lambda c: c and all(x in c for x in ["flex", "w-full", "shrink", "flex-col", "justify-between", "gap-2"]),
+        )
+
+        headline = _extract_bold_headline(article, content_div, header_div, player)
+        if not headline:
+            continue
+
+        category = _extract_category(article, header_div)
+        source_date = _extract_source_date(article)
+
+        news_list.append(
+            {
+                "player": player,
+                "position": position,
+                "team": team,
+                "category": category,
+                "text": headline,
+                "source": source_date,
+            }
+        )
+
+    print(f"[*] Успешно распознано новостей: {len(news_list)}")
+    return news_list
