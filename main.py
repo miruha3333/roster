@@ -1,4 +1,6 @@
+import os
 import time
+import html
 import requests
 from datetime import datetime
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID
@@ -8,22 +10,26 @@ from database import (
     is_already_published,
     is_post_already_published,
     mark_as_published,
+    is_skip_alerted,
+    mark_skip_alerted,
 )
 from templates import build_telegram_post, filter_unique_trades
 from scraper import fetch_player_news
 
-def send_telegram_message(text: str, retries: int = 3) -> bool:
-    """Отправляет готовый пост в Telegram с 3 попытками при сбое сети"""
+# Ваш личный Telegram ID для получения отчетов о пропущенных новостях
+TELEGRAM_ADMIN_ID = os.getenv("TELEGRAM_ADMIN_ID", "")
+
+def send_telegram_message(text: str, chat_id: str = TELEGRAM_CHANNEL_ID, retries: int = 3) -> bool:
+    """Отправляет сообщение в указанный чат Telegram с 3 попытками при сбое сети"""
     if not text:
         return False
 
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHANNEL_ID:
-        print("[!] Не задан TELEGRAM_BOT_TOKEN или TELEGRAM_CHANNEL_ID!")
+    if not TELEGRAM_BOT_TOKEN or not chat_id:
         return False
         
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
-        "chat_id": TELEGRAM_CHANNEL_ID,
+        "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True
@@ -42,7 +48,6 @@ def send_telegram_message(text: str, retries: int = 3) -> bool:
     return False
 
 def is_too_old(source_date_str: str, max_days: int = 3) -> bool:
-    """Проверяет, не является ли новость устаревшей (старше 3 дней)."""
     if not source_date_str:
         return False
     try:
@@ -62,15 +67,14 @@ def main():
     print(f"[*] Найдено новостей на странице: {len(news_list)}")
 
     today_str = datetime.utcnow().strftime("%b %d, %Y")
+    skipped_notifications = []
 
     for item in reversed(news_list):
         source_date = item.get("source") or today_str
 
-        # Пропускаем старые новости (старше 3 дней)
         if item.get("source") and is_too_old(item["source"], max_days=3):
             continue
 
-        # Уникальный хеш с привязкой к дате публикации на сайте
         if item.get("category") == "Goalie Start":
             n_hash = generate_hash(item["player"], "Goalie Start", source_date)
         else:
@@ -90,16 +94,20 @@ def main():
 
         if not post_text:
             print(f"[-] Пропущено (не подошло под формат): {item['player']} ({item['category']})")
+            if not is_skip_alerted(n_hash):
+                p_safe = html.escape(item["player"], quote=False)
+                c_safe = html.escape(item["category"], quote=False)
+                t_safe = html.escape(item["text"], quote=False)
+                skipped_notifications.append((n_hash, f"• <b>{p_safe}</b> ({c_safe}):\n<code>{t_safe}</code>"))
             continue
 
-        # Вторая проверка: если точно такой же текст поста уже выходил в последние 7 дней — пропускаем
         if is_post_already_published(post_text, days_window=7):
             print(f"[-] Пропущен дубль (уже выходил за последние 7 дней): {item['player']}")
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             continue
 
         print(f"[+] Публикация новости: {item['player']} ({item['category']})")
-        success = send_telegram_message(post_text)
+        success = send_telegram_message(post_text, chat_id=TELEGRAM_CHANNEL_ID)
 
         if success:
             mark_as_published(n_hash, item["player"], item["category"], post_text)
@@ -107,6 +115,15 @@ def main():
             time.sleep(2)
         else:
             print(f"[!] Не удалось опубликовать в Telegram: {item['player']}")
+
+    # Отправляем личный отчет админу, если были пропуски (и только 1 раз на каждую пропущенную новость)
+    if skipped_notifications and TELEGRAM_ADMIN_ID:
+        report_lines = [msg for _, msg in skipped_notifications]
+        report_text = "⚠️ <b>Пропущены новости (нет подходящего шаблона):</b>\n\n" + "\n\n".join(report_lines)
+        if send_telegram_message(report_text, chat_id=TELEGRAM_ADMIN_ID):
+            for s_hash, _ in skipped_notifications:
+                mark_skip_alerted(s_hash)
+            print(f"[i] Отправлен отчёт админу о {len(skipped_notifications)} пропущенных новостях.")
 
 if __name__ == "__main__":
     main()
