@@ -91,7 +91,15 @@ CATEGORY_HEADERS = {
 SEEN_EVENTS: Set[str] = set()
 
 OPENAI_KEY = os.getenv("OPENAI_API_KEY")
-ai_client = OpenAI(api_key=OPENAI_KEY) if (OpenAI and OPENAI_KEY) else None
+if OpenAI is None:
+    print("[!] AI отключен: не установлена библиотека 'openai' (проверьте requirements.txt)")
+    ai_client = None
+elif not OPENAI_KEY:
+    print("[!] AI отключен: не найден ключ OPENAI_API_KEY в GitHub Secrets / переменных окружения")
+    ai_client = None
+else:
+    print("[*] AI-модуль (gpt-4o-mini) успешно подключен")
+    ai_client = OpenAI(api_key=OPENAI_KEY)
 
 AI_SYSTEM_PROMPT = """
 Ты — строгий редактор русскоязычного Telegram-канала о хоккее и НХЛ.
@@ -106,9 +114,10 @@ AI_SYSTEM_PROMPT = """
 - ✅ Готовность: сыграет [в день] / активирован из списка травмированных
 - ⭐️ Дебют: проведёт свой дебютный матч в карьере в НХЛ [в день]
 - 🥅 Вратари: станет основным вратарем [в день] ИЛИ вероятно будет стартовым вратарем [в день]
-- 🚫 Список травмированных: внесен в список травмированных (IR) ИЛИ в долгосрочный список (LTIR)
+- 🚫 Список травмированных: внесен в список травмированных (IR) ИЛИ в долгосрочный список травмированных (LTIR)
 - 🚑 Травма в игре: получил повреждение [в день] и досрочно покинул площадку
 - ⚠️ Сроки/операции: (травма) перенёс операцию и пропустит 5+ месяцев / дисквалифицирован на 3 матча
+- ⏳ Восстановление: возобновил тренировки на льду и может вернуться после Рождества
 - ⛔ Травма/пропуск: не сыграет [в день] / выбыл до конца сезона
 - 🚀 Фарм: вызван из [Клуб] (AHL)
 - ⬇️ Фарм: отправлен в [Клуб] (AHL)
@@ -127,6 +136,7 @@ def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -
         return None
 
     try:
+        print(f"[AI] Отправка в нейросеть ({player}): {clean_headline}")
         user_msg = f"Игрок: {player} ({pos})\nКоманда игрока: {team}\nЗаголовок:\n{clean_headline}"
         response = ai_client.chat.completions.create(
             model="gpt-4o-mini",
@@ -139,12 +149,14 @@ def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -
         )
         res = response.choices[0].message.content.strip()
         if "SKIP" in res or res == "SKIP":
+            print(f"[AI] Модель вернула SKIP для {player}")
             return None
         lines = [l.strip() for l in res.split("\n") if l.strip()]
         if len(lines) >= 2:
             team_line = html.escape(lines[0], quote=False)
             body_line = html.escape(lines[1], quote=False)
             return f"<b>{team_line}</b>\n{body_line}"
+        print(f"[AI] Неверный формат ответа: {res}")
         return None
     except Exception as e:
         print(f"[AI Controller Error]: {e}")
@@ -260,9 +272,6 @@ def build_telegram_post(
     check_duplicates: bool = True,
     return_meta: bool = False
 ) -> Union[Optional[str], Tuple[Optional[str], bool]]:
-    """
-    Формирует пост. Если return_meta=True, возвращает кортеж (post_text, used_ai).
-    """
     def _ret(val: Optional[str], used_ai: bool = False):
         return (val, used_ai) if return_meta else val
 
@@ -298,11 +307,35 @@ def build_telegram_post(
     inj_str = f" ({inj})" if inj and not hide_inj else ""
     prefix = f"{player} ({pos}){inj_str}"
 
-    # ==================== 1. ШАНС НА ВОЗВРАЩЕНИЕ ====================
-    if "chance to return" in low or "could return" in low:
+    # ==================== 1. ШАНС НА ВОЗВРАЩЕНИЕ + ЛЕДОВЫЕ ТРЕНИРОВКИ (ЭКЛУНД!) ====================
+    if any(k in low for k in [
+        "chance to return", "could return", "hopeful to return", "hopes to return",
+        "targeting a return", "aiming to return", "hopes to play"
+    ]):
         event_type = "chance_return"
-        target = "к концу недели" if "end of the week" in low else (day if day else "в ближайшее время")
-        emoji, act = "⏳", f"может вернуться в строй {target}"
+        if "end of the week" in low:
+            target = "к концу недели"
+        elif "end of the month" in low:
+            target = "к концу месяца"
+        elif "after christmas" in low:
+            target = "после Рождества"
+        elif "before christmas" in low:
+            target = "до Рождества"
+        elif "next week" in low:
+            target = "на следующей неделе"
+        elif "this week" in low:
+            target = "на этой неделе"
+        elif "after the break" in low or "olympic break" in low or "all-star break" in low:
+            target = "после перерыва"
+        elif day:
+            target = day
+        else:
+            target = "в ближайшее время"
+
+        if any(s in low for s in ["resumed skating", "returned to skating", "back on the ice", "skating"]):
+            emoji, act = "⏳", f"возобновил тренировки на льду и может вернуться {target}"
+        else:
+            emoji, act = "⏳", f"может вернуться в строй {target}"
 
     # ==================== 2. ТРАВМЫ ВО ВРЕМЯ МАТЧА ====================
     elif any(k in low for k in ["left", "leaves", "exited", "exits"]) and any(g in low for g in ["game", "ice", "match"]):
@@ -357,7 +390,7 @@ def build_telegram_post(
             event_type = "ir_activated"
             emoji, act = "✅", f"активирован из списка травмированных{day_str}"
 
-    # ==================== 6. СРОКИ ТРАВМЫ И ОПЕРАЦИИ (ПОДДЕРЖКА 5+ MONTHS И SURGERY!) ====================
+    # ==================== 6. СРОКИ ТРАВМЫ И ОПЕРАЦИИ ====================
     elif any(k in low for k in ["will miss", "expected to miss", "out for", "miss the remainder", "out indefinitely"]):
         m = re.search(r"(?:will miss|expected to miss|out for)\s+(?:at least\s+)?(?:the next\s+)?(\d+[\-\+\d\s]*(?:to\s+\d+\s*)?(?:days?|weeks?|months?))", low)
         if m:
@@ -508,11 +541,13 @@ def build_telegram_post(
     elif "day-to-day" in low:
         event_type, emoji, act = "day_to_day", "🚫", "статус day-to-day"
 
-    # ==================== 15. ТРЕНИРОВКИ ====================
+    # ==================== 15. ТРЕНИРОВКИ И КАТАНИЕ ====================
     elif "non-contact jersey" in low:
         event_type, emoji, act = "practice_noncontact", "🟡", f"тренировался в бесконтактном свитере{day_str}"
     elif "full participant" in low or "regular jersey" in low:
         event_type, emoji, act = "practice_full", "🟢", f"тренировался в общей группе без ограничений{day_str}"
+    elif any(k in low for k in ["resumed skating", "returned to skating", "back on the ice", "skating on", "skated on"]):
+        event_type, emoji, act = "practice_skating", "🟡", f"возобновил тренировки на льду{day_str}"
     elif ("missed" in low or "did not participate" in low or "didn't skate" in low or "did not skate" in low) and "morning skate" in low:
         event_type, emoji, act = "missed_skate", "➖", f"пропустил утреннюю раскатку{day_str}"
     elif ("missed" in low or "did not practice" in low or "didn't practice" in low or "absent from practice" in low) and "practice" in low:
