@@ -16,15 +16,12 @@ from database import (
 from templates import build_telegram_post, filter_unique_trades
 from scraper import fetch_player_news
 
-# Ваш личный Telegram ID для получения отчетов о пропущенных новостях
+# Ваш личный Telegram ID для отчетов о пропусках и постах нейросети
 TELEGRAM_ADMIN_ID = os.getenv("TELEGRAM_ADMIN_ID", "")
 
 def send_telegram_message(text: str, chat_id: str = TELEGRAM_CHANNEL_ID, retries: int = 3) -> bool:
     """Отправляет сообщение в указанный чат Telegram с 3 попытками при сбое сети"""
-    if not text:
-        return False
-
-    if not TELEGRAM_BOT_TOKEN or not chat_id:
+    if not text or not TELEGRAM_BOT_TOKEN or not chat_id:
         return False
         
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -83,13 +80,15 @@ def main():
         if is_already_published(n_hash):
             continue
 
-        post_text = build_telegram_post(
+        # Получаем готовый пост и флаг used_ai (использовалась ли нейросеть)
+        post_text, used_ai = build_telegram_post(
             player=item["player"],
             pos_en=item["position"],
             team=item["team"],
             category=item["category"],
             text=item["text"],
-            source=source_date
+            source=source_date,
+            return_meta=True
         )
 
         if not post_text:
@@ -106,20 +105,33 @@ def main():
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             continue
 
-        print(f"[+] Публикация новости: {item['player']} ({item['category']})")
+        tag = " [AI]" if used_ai else ""
+        print(f"[+] Публикация новости{tag}: {item['player']} ({item['category']})")
         success = send_telegram_message(post_text, chat_id=TELEGRAM_CHANNEL_ID)
 
         if success:
             mark_as_published(n_hash, item["player"], item["category"], post_text)
-            print(f"[✓] Опубликовано в Telegram: {item['player']}")
+            print(f"[✓] Опубликовано в Telegram{tag}: {item['player']}")
+
+            # Если перевод делала нейросеть — уведомляем админа в личку!
+            if used_ai and TELEGRAM_ADMIN_ID:
+                p_safe = html.escape(item["player"], quote=False)
+                raw_safe = html.escape(item["text"], quote=False)
+                ai_notice = (
+                    f"🤖 <b>Этот пост перевела нейросеть:</b>\n\n"
+                    f"<b>Оригинал ({p_safe}):</b>\n<code>{raw_safe}</code>\n\n"
+                    f"<b>Отправлено в канал:</b>\n{post_text}"
+                )
+                send_telegram_message(ai_notice, chat_id=TELEGRAM_ADMIN_ID)
+
             time.sleep(2)
         else:
             print(f"[!] Не удалось опубликовать в Telegram: {item['player']}")
 
-    # Отправляем личный отчет админу, если были пропуски (и только 1 раз на каждую пропущенную новость)
+    # Отправляем личный отчет админу о пропущенных новостях
     if skipped_notifications and TELEGRAM_ADMIN_ID:
         report_lines = [msg for _, msg in skipped_notifications]
-        report_text = "⚠️ <b>Пропущены новости (нет подходящего шаблона):</b>\n\n" + "\n\n".join(report_lines)
+        report_text = "⚠️ <b>Пропущены новости (не справились ни шаблон, ни AI):</b>\n\n" + "\n\n".join(report_lines)
         if send_telegram_message(report_text, chat_id=TELEGRAM_ADMIN_ID):
             for s_hash, _ in skipped_notifications:
                 mark_skip_alerted(s_hash)
