@@ -1,7 +1,7 @@
 import os
 import re
 import html
-from typing import Optional, Set, List, Dict, Any
+from typing import Optional, Set, List, Dict, Any, Tuple, Union
 
 try:
     from dotenv import load_dotenv
@@ -68,9 +68,14 @@ INJURIES_MAP = {
     "upper-body": "травма верхней части тела", "upper body": "травма верхней части тела",
     "lower-body": "травма нижней части тела", "lower body": "травма нижней части тела",
     "undisclosed": "характер травмы не раскрывается", "illness": "болезнь",
+    "fractured patella": "перелом надколенника", "patella": "коленная чашечка",
+    "fractured skull": "перелом черепа", "skull fracture": "перелом черепа",
+    "concussion": "сотрясение мозга",
     "knee": "травма колена", "hip": "травма бедра", "groin": "травма паха", "shoulder": "травма плеча",
-    "wrist": "травма запястья", "hand": "травма кисти", "calf": "травма икроножной мышцы", "leg": "травма ноги",
-    "fractured skull": "перелом черепа", "skull fracture": "перелом черепа", "maintenance": "плановый отдых"
+    "wrist": "травма запястья", "hand": "травма кисти", "calf": "травма икроножной мышцы",
+    "leg": "травма ноги", "ankle": "травма голеностопа", "foot": "травма стопы",
+    "back": "травма спины", "rib": "травма ребра", "collarbone": "травма ключицы", "thumb": "травма пальца",
+    "maintenance": "плановый отдых"
 }
 
 NUM_WORDS = {
@@ -90,29 +95,31 @@ ai_client = OpenAI(api_key=OPENAI_KEY) if (OpenAI and OPENAI_KEY) else None
 
 AI_SYSTEM_PROMPT = """
 Ты — строгий редактор русскоязычного Telegram-канала о хоккее и НХЛ.
-Тебе дан ТОЛЬКО краткий заголовок новости на английском (1 предложение). Твоя задача — вернуть СТРОГО 2 строки:
+Тебе дан краткий заголовок новости на английском (1 предложение). Твоя задача — точно перевести суть события и вернуть СТРОГО 2 строки:
 
 Строка 1: Полное название команды игрока на английском (строго то, что передано в поле Команда игрока)
-Строка 2: {Эмодзи} Имя Фамилия (Амплуа на англ: D, C, LW, RW, G) {суть события на русском языке}
+Строка 2: {Эмодзи} Имя Фамилия (Амплуа на англ: D, C, LW, RW, G) {характер травмы в скобках, если указан} {суть события на русском языке}
 
-Допустимые форматы для строки 2:
+Примеры подходящих эмодзи и стиля:
 - ❌ Запас: останется в запасе [в день]
 - 🟢 Состав: возвращается в состав [в день]
-- ✅ Готовность: сыграет [в день]
+- ✅ Готовность: сыграет [в день] / активирован из списка травмированных
 - ⭐️ Дебют: проведёт свой дебютный матч в карьере в НХЛ [в день]
 - 🥅 Вратари: станет основным вратарем [в день] ИЛИ вероятно будет стартовым вратарем [в день]
-- 🚫 Список травмированных: внесен в список травмированных (IR) ИЛИ внесен в долгосрочный список травмированных (LTIR)
-- ✅ Возвращение / готов играть: активирован из списка травмированных [и сыграет в день]
+- 🚫 Список травмированных: внесен в список травмированных (IR) ИЛИ в долгосрочный список (LTIR)
 - 🚑 Травма в игре: получил повреждение [в день] и досрочно покинул площадку
-- ⛔ Травма: не сыграет [в день]
+- ⚠️ Сроки/операции: (травма) перенёс операцию и пропустит 5+ месяцев / дисквалифицирован на 3 матча
+- ⛔ Травма/пропуск: не сыграет [в день] / выбыл до конца сезона
 - 🚀 Фарм: вызван из [Клуб] (AHL)
 - ⬇️ Фарм: отправлен в [Клуб] (AHL)
+- ℹ️ Прочее (личные причины, дисквалификация и т.д.): лаконично опиши суть
 
 ВАЖНО:
 1. НИКОГДА не пиши, против кого играет команда (никаких "против ...").
 2. Команда в строке 1 ДОЛЖНА БЫТЬ строго командой самого игрока.
 3. Имя хоккеиста и амплуа ВСЕГДА идут первыми в строке 2 сразу после эмодзи!
-4. Если в тексте нет конкретного события, верни ровно одно слово: SKIP
+4. Не выбрасывай важные детали вроде сроков восстановления (5+ месяцев) или операции.
+5. Если в тексте нет никакого события (просто общие рассуждения/статистика без новости), верни ровно одно слово: SKIP
 """
 
 def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -> Optional[str]:
@@ -128,7 +135,7 @@ def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -
                 {"role": "user", "content": user_msg}
             ],
             temperature=0.1,
-            max_tokens=100
+            max_tokens=150
         )
         res = response.choices[0].message.content.strip()
         if "SKIP" in res or res == "SKIP":
@@ -167,9 +174,9 @@ def get_day(text: str) -> str:
 
 def get_injury_type(text: str) -> str:
     lower = text.lower()
-    for en, ru in INJURIES_MAP.items():
+    for en in sorted(INJURIES_MAP.keys(), key=len, reverse=True):
         if en in lower:
-            return ru
+            return INJURIES_MAP[en]
     return ""
 
 def extract_farm_team(text: str, action: str = "from") -> str:
@@ -232,6 +239,17 @@ def extract_only_bold_line(text: str) -> str:
         
     return headline
 
+def _translate_period(raw_period: str) -> str:
+    p = raw_period.strip()
+    p = re.sub(r"-?to-?", "–", p, flags=re.I)
+    p = re.sub(r"\bdays\b", "дней", p, flags=re.I)
+    p = re.sub(r"\bday\b", "день", p, flags=re.I)
+    p = re.sub(r"\bweeks\b", "недель", p, flags=re.I)
+    p = re.sub(r"\bweek\b", "неделю", p, flags=re.I)
+    p = re.sub(r"\bmonths\b", "месяцев", p, flags=re.I)
+    p = re.sub(r"\bmonth\b", "месяц", p, flags=re.I)
+    return p
+
 def build_telegram_post(
     player: str, 
     pos_en: str, 
@@ -239,8 +257,15 @@ def build_telegram_post(
     category: str, 
     text: str, 
     source: str = "",
-    check_duplicates: bool = True
-) -> Optional[str]:
+    check_duplicates: bool = True,
+    return_meta: bool = False
+) -> Union[Optional[str], Tuple[Optional[str], bool]]:
+    """
+    Формирует пост. Если return_meta=True, возвращает кортеж (post_text, used_ai).
+    """
+    def _ret(val: Optional[str], used_ai: bool = False):
+        return (val, used_ai) if return_meta else val
+
     emoji: str = ""
     act: str = ""
     event_type: str = "unknown"
@@ -284,7 +309,7 @@ def build_telegram_post(
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
 
-    # ==================== 3. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ (ТРУБА, ДАК) ====================
+    # ==================== 3. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ ====================
     elif "scratch" in low or "press box" in low:
         event_type, emoji, act = "scratch", "❌", f"останется в запасе{day_str}"
 
@@ -332,17 +357,23 @@ def build_telegram_post(
             event_type = "ir_activated"
             emoji, act = "✅", f"активирован из списка травмированных{day_str}"
 
-    # ==================== 6. СРОКИ ТРАВМЫ ====================
-    elif any(k in low for k in ["will miss", "expected to miss", "out for"]):
-        m = re.search(r"(?:will miss|expected to miss|out for)\s+(?:at least\s+)?(?:the next\s+)?(\d+[\-\d\s]*(?:to\s+\d+\s*)?(?:days|weeks|months))", low)
+    # ==================== 6. СРОКИ ТРАВМЫ И ОПЕРАЦИИ (ПОДДЕРЖКА 5+ MONTHS И SURGERY!) ====================
+    elif any(k in low for k in ["will miss", "expected to miss", "out for", "miss the remainder", "out indefinitely"]):
+        m = re.search(r"(?:will miss|expected to miss|out for)\s+(?:at least\s+)?(?:the next\s+)?(\d+[\-\+\d\s]*(?:to\s+\d+\s*)?(?:days?|weeks?|months?))", low)
         if m:
-            period = m.group(1).replace("days", "дней").replace("weeks", "недель").replace("months", "месяцев").replace("to", "–")
+            period = _translate_period(m.group(1))
             event_type = "injury_miss_period"
-            emoji, act = "⚠️", f"пропустит {period}"
+            if "surgery" in low:
+                emoji, act = "⚠️", f"перенёс операцию и пропустит {period}"
+            else:
+                emoji, act = "⚠️", f"пропустит {period}"
+        elif any(k in low for k in ["remainder", "rest of the season", "for the season"]):
+            event_type = "out_season"
+            emoji, act = "⛔", "перенёс операцию и выбыл до конца сезона" if "surgery" in low else "выбыл до конца сезона"
+        elif "out indefinitely" in low:
+            event_type, emoji, act = "out_indefinitely", "⚠️", "выбыл на неопределенный срок"
         elif "week-to-week" in low:
             event_type, emoji, act = "week_to_week", "⚠️", "выбыл на несколько недель (статус week-to-week)"
-        else:
-            event_type, emoji, act = "out", "⛔", f"не сыграет{day_str}"
 
     # ==================== 7. СПИСОК ТРАВМИРОВАННЫХ (IR / LTIR) ====================
     elif any(k in low for k in ["placed on ir", "placed on ltir", "moved to ltir", "moved to long-term injured reserve", "placed on injured reserve", "on injured reserve", "to ltir"]):
@@ -427,10 +458,9 @@ def build_telegram_post(
                 team = from_team
                 emoji, act = "🔄", f"обменян в {acq_team} на {got_clean}"
 
-    # ==================== 12. ПОДПИСАНИЯ КОНТРАКТОВ (С ОПРЕДЕЛЕНИЕМ НОВОГО КЛУБА) ====================
+    # ==================== 12. ПОДПИСАНИЯ КОНТРАКТОВ ====================
     elif any(k in low for k in ["contract", "deal", "extension", "signed"]) and "claim" not in low:
         event_type = "signing"
-        # Если в тексте контракта прямо указан клуб (например, "with the Seattle Kraken"), берем его!
         with_match = re.search(r"with\s+(?:the\s+)?([a-z\s\.\-]+)", low)
         if with_match:
             with_raw = with_match.group(1)
@@ -466,12 +496,11 @@ def build_telegram_post(
         match_str = f" перед матчем{day_str}" if day else " перед игрой"
         emoji, act = "🤔", f"Решение по участию будет принято{match_str}"
 
-    # ==================== 14. НЕ СЫГРАЕТ / OUT / DAY-TO-DAY (БРАТТ: EXPECTED TO BE OUT) ====================
+    # ==================== 14. НЕ СЫГРАЕТ / OUT / DAY-TO-DAY ====================
     elif any(k in low for k in [
         "remain out", "is out", "will be out", "expected to be out", "likely to be out",
         "slated to be out", "set to be out", "will not play", "won't play",
-        "will not suit up", "won't suit up", "ruled out", "sidelined with",
-        "out indefinitely", "out tonight"
+        "will not suit up", "won't suit up", "ruled out", "sidelined with", "out tonight"
     ]):
         event_type = "out"
         dt = " (day-to-day)" if "day-to-day" in low else ""
@@ -493,12 +522,12 @@ def build_telegram_post(
     elif "will travel" in low and "road trip" in low:
         event_type, emoji, act = "travel_trip", "✈️", "отправится с командой на предстоящую выездную серию"
 
-    # ==================== 17. СТРОГИЙ AI ====================
+    # ==================== 17. ЕСЛИ ШАБЛОН НЕ ПОДОШЁЛ -> ПЕРЕВОДИТ НЕЙРОСЕТЬ ====================
     if not emoji or not act or event_type == "unknown":
         ai_post = ai_format_or_filter(player, pos, team, clean)
         if ai_post:
-            return ai_post
-        return None
+            return _ret(ai_post, used_ai=True)
+        return _ret(None, used_ai=False)
 
     # ==================== ПРОВЕРКА НА ДУБЛИ ====================
     if check_duplicates:
@@ -509,11 +538,11 @@ def build_telegram_post(
             dedup_key = f"{player.strip().lower()}:{event_type}"
 
         if dedup_key in SEEN_EVENTS:
-            return None
+            return _ret(None, used_ai=False)
         SEEN_EVENTS.add(dedup_key)
 
     safe_team = html.escape(team, quote=False)
     safe_prefix = html.escape(prefix, quote=False)
     safe_act = html.escape(act, quote=False)
 
-    return f"<b>{safe_team}</b>\n{emoji} {safe_prefix} {safe_act}"
+    return _ret(f"<b>{safe_team}</b>\n{emoji} {safe_prefix} {safe_act}", used_ai=False)
