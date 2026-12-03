@@ -88,7 +88,6 @@ CATEGORY_HEADERS = {
     "trade", "signing", "waiver move", "roster moves", "source:"
 }
 
-# Типы событий, при которых характер травмы В СКОБКАХ нужно показывать обязательно
 SHOW_INJURY_EVENTS = {
     "out", "gtd", "left_game", "injury_miss_period", "week_to_week",
     "ir_placed", "chance_return", "practice_skating", "missed_skate",
@@ -329,7 +328,6 @@ def build_telegram_post(
     
     day = get_day(clean)
     day_str = f" {day}" if day else ""
-    # Если для матча не указан день недели — используем "в ближайшем матче", чтобы фраза не обрывалась
     day_next_str = f" {day}" if day else " в ближайшем матче"
 
     # ==================== 1. ШАНС НА ВОЗВРАЩЕНИЕ + ЛЕДОВЫЕ ТРЕНИРОВКИ ====================
@@ -367,7 +365,7 @@ def build_telegram_post(
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
 
-    # ==================== 3. ПРОПУСК МАТЧА (ПРОВЕРЯЕТСЯ ДО ПОЗИТИВНЫХ СТАТУСОВ!) ====================
+    # ==================== 3. ПРОПУСК МАТЧА ====================
     elif any(k in low for k in [
         "remain out", "is out", "will be out", "expected to be out", "likely to be out",
         "slated to be out", "set to be out", "will not play", "won't play",
@@ -381,14 +379,21 @@ def build_telegram_post(
     elif "scratch" in low or "press box" in low:
         event_type, emoji, act = "scratch", "❌", f"останется в запасе{day_next_str}"
 
+    # Ловит Уоррена Фёгеля ("will likely return") и все аналогичные возвращения
     elif any(k in low for k in [
         "draw back into", "return to the lineup", "re-enter the lineup", 
         "enter the lineup", "draw into", "draw in", "back in",
-        "will return", "expected to return", "set to return", "likely to return", "returns vs", "returns on"
+        "will return", "will likely return", "likely return", "expected to return",
+        "set to return", "slated to return", "projected to return",
+        "likely to return", "returns vs", "returns on"
     ]):
-        event_type, emoji, act = "lineup_return", "🟢", f"возвращается в состав{day_next_str}"
+        event_type = "lineup_return"
+        if any(w in low for w in ["likely", "expected", "projected"]):
+            emoji, act = "🟢", f"вероятно вернётся в состав{day_next_str}"
+        else:
+            emoji, act = "🟢", f"возвращается в состав{day_next_str}"
 
-    elif any(k in low for k in ["expected to play", "likely to play", "slated to play", "set to play"]):
+    elif any(k in low for k in ["expected to play", "likely to play", "will likely play", "slated to play", "set to play"]):
         event_type, emoji, act = "will_play", "✅", f"вероятно сыграет{day_next_str}"
 
     elif any(k in low for k in ["will play", "cleared to play", "in the lineup"]):
@@ -603,7 +608,6 @@ def build_telegram_post(
             return _ret(None, ai_name="")
         SEEN_EVENTS.add(dedup_key)
 
-    # Показываем травму в скобках ТОЛЬКО для травм/отсутствий, а не при выходе на лед
     inj = get_injury_type(clean)
     inj_str = f" ({inj})" if inj and event_type in SHOW_INJURY_EVENTS else ""
     prefix = f"{player} ({pos}){inj_str}"
