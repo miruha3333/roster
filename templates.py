@@ -97,14 +97,13 @@ SHOW_INJURY_EVENTS = {
 
 SEEN_EVENTS: Set[str] = set()
 
-# ==================== НАСТРОЙКА КАСКАДА НЕЙРОСЕТЕЙ ====================
+# ==================== НАСТРОЙКА ОПТИМАЛЬНОГО КАСКАДА НЕЙРОСЕТЕЙ ====================
 AI_PROVIDERS: List[Dict[str, Any]] = []
 
 raw_openai = os.getenv("OPENAI_API_KEY", "").strip()
 raw_gemini = os.getenv("GEMINI_API_KEY", "").strip()
 raw_groq = os.getenv("GROQ_API_KEY", "").strip()
 
-# Автоопределение ключей по префиксу (AQ. и AIza — это Google Gemini, gsk_ — Groq, sk- — OpenAI)
 if raw_openai and not raw_openai.startswith("sk-"):
     if (raw_openai.startswith("AIza") or raw_openai.startswith("AQ.")) and not raw_gemini:
         raw_gemini = raw_openai
@@ -113,59 +112,58 @@ if raw_openai and not raw_openai.startswith("sk-"):
     raw_openai = ""
 
 if raw_gemini:
-    # 1. Главная: Gemini 4 Hydrogen (через прямой REST API, поддерживает AQ. и AIza ключи)
-    AI_PROVIDERS.append({
-        "name": "Gemini 4 Hydrogen",
-        "type": "gemini_rest",
-        "api_key": raw_gemini,
-        "model": "gemini-4-hydrogen",
-        "gen_config": {"maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "low"}}
-    })
-    # 2. Запасная №1: Gemini 3.8 Flash
-    AI_PROVIDERS.append({
-        "name": "Gemini 3.8 Flash",
-        "type": "gemini_rest",
-        "api_key": raw_gemini,
-        "model": "gemini-3.8-flash",
-        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300}
-    })
-    # 3. Запасная №2: Gemini 3.5 Flash-Lite (самая стабильная на бесплатном тарифе)
+    # 1. Главная: быстрая и надёжная Gemini 3.5 Flash-Lite
     AI_PROVIDERS.append({
         "name": "Gemini 3.5 Flash-Lite",
         "type": "gemini_rest",
         "api_key": raw_gemini,
         "model": "gemini-3.5-flash-lite",
-        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300}
+        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300},
+        "timeout": 12
     })
 
-if OpenAI is not None:
-    if raw_groq:
-        groq_client = OpenAI(api_key=raw_groq, base_url="https://api.groq.com/openai/v1")
-        # 4. Запасная №3: Groq (120B)
-        AI_PROVIDERS.append({
-            "name": "Groq (120B)",
-            "type": "openai_compat",
-            "client": groq_client,
-            "model": "openai/gpt-oss-120b",
-            "extra": {"temperature": 0.1, "max_tokens": 1024}
-        })
-        # 5. Запасная №4: Groq (20B)
-        AI_PROVIDERS.append({
-            "name": "Groq (20B)",
-            "type": "openai_compat",
-            "client": groq_client,
-            "model": "openai/gpt-oss-20b",
-            "extra": {"temperature": 0.1, "max_tokens": 1024}
-        })
-    if raw_openai:
-        # 6. Запасная №5: OpenAI
-        AI_PROVIDERS.append({
-            "name": "OpenAI",
-            "type": "openai_compat",
-            "client": OpenAI(api_key=raw_openai),
-            "model": "gpt-4o-mini",
-            "extra": {"temperature": 0.1, "max_tokens": 200}
-        })
+if OpenAI is not None and raw_groq:
+    groq_client = OpenAI(api_key=raw_groq, base_url="https://api.groq.com/openai/v1")
+    # 2. Запасная №1: Groq 120B (сверхбыстрая)
+    AI_PROVIDERS.append({
+        "name": "Groq (120B)",
+        "type": "openai_compat",
+        "client": groq_client,
+        "model": "openai/gpt-oss-120b",
+        "extra": {"temperature": 0.1, "max_tokens": 1024},
+        "timeout": 12
+    })
+    # 3. Запасная №2: Groq 20B
+    AI_PROVIDERS.append({
+        "name": "Groq (20B)",
+        "type": "openai_compat",
+        "client": groq_client,
+        "model": "openai/gpt-oss-20b",
+        "extra": {"temperature": 0.1, "max_tokens": 1024},
+        "timeout": 12
+    })
+
+if raw_gemini:
+    # 4. Запасная №3: Gemini 3.8 Flash (на крайний случай)
+    AI_PROVIDERS.append({
+        "name": "Gemini 3.8 Flash",
+        "type": "gemini_rest",
+        "api_key": raw_gemini,
+        "model": "gemini-3.8-flash",
+        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300},
+        "timeout": 12
+    })
+
+if OpenAI is not None and raw_openai:
+    # 5. Запасная №4: OpenAI (если задан sk- ключ)
+    AI_PROVIDERS.append({
+        "name": "OpenAI",
+        "type": "openai_compat",
+        "client": OpenAI(api_key=raw_openai),
+        "model": "gpt-4o-mini",
+        "extra": {"temperature": 0.1, "max_tokens": 200},
+        "timeout": 12
+    })
 
 if not AI_PROVIDERS:
     print("[!] AI отключен: не найден ни один рабочий ключ (GEMINI_API_KEY / GROQ_API_KEY / OPENAI_API_KEY)")
@@ -178,7 +176,7 @@ AI_SYSTEM_PROMPT = """
 Тебе дан краткий заголовок новости на английском (1 предложение). Твоя задача — точно перевести суть события и вернуть СТРОГО 2 строки:
 
 Строка 1: Полное название команды игрока на английском (строго то, что передано в поле Команда игрока)
-Строка 2: {Эмодзи} Имя Фамилия (Амплуа на англ: D, C, LW, RW, G) {характер травмы В СКОБКАХ НА РУССКОМ, если указан} {суть события на русском языке}
+Строка 2: {Эмодзи} {Полное Имя и Фамилия НА АНГЛИЙСКОМ} ({Амплуа: D, C, LW, RW, G}) {травма в скобках на русском, если указана} {суть события на русском языке}
 
 Примеры подходящих эмодзи и стиля:
 - ❌ Запас: останется в запасе [в день / в ближайшем матче]
@@ -188,23 +186,24 @@ AI_SYSTEM_PROMPT = """
 - 🥅 Вратари: станет основным вратарем [в день] ИЛИ вероятно будет стартовым вратарем [в день]
 - 🚫 Список травмированных: внесен в список травмированных (IR) ИЛИ в долгосрочный список травмированных (LTIR)
 - 🚑 Травма в игре: получил повреждение [в день] и досрочно покинул площадку
-- ⚠️ Сроки/операции: (перелом надколенника) перенёс операцию и пропустит 5+ месяцев / дисквалифицирован на 3 матча
+- ⚠️ Сроки/операции: Berkly Catton (C) (перелом надколенника) перенёс операцию и пропустит 5+ месяцев
 - ⏳ Восстановление: возобновил тренировки на льду и может вернуться после Рождества
 - ⛔ Травма/пропуск: не сыграет [в день / в ближайшем матче] / выбыл до конца сезона
 - 🚀 Фарм: вызван из [Клуб] (AHL)
 - ⬇️ Фарм: отправлен в [Клуб] (AHL)
 - ℹ️ Прочее (личные причины, дисквалификация и т.д.): лаконично опиши суть
 
-ВАЖНО:
-1. ВСЁ сообщение в строке 2 (включая травму в скобках!) ОБЯЗАТЕЛЬНО переводи на русский! Например: (fractured patella) пиши как (перелом надколенника), (ankle) -> (травма голеностопа). Никаких английских диагнозов!
-2. НИКОГДА не пиши, против кого играет команда (никаких "против ...").
-3. Команда в строке 1 ДОЛЖНА БЫТЬ строго командой самого игрока.
-4. Имя хоккеиста и амплуа ВСЕГДА идут первыми в строке 2 сразу после эмодзи!
-5. Обязательно переведи новость, если в ней есть хоть какое-то событие с игроком. Верни SKIP только если текст полностью пустой или рекламный.
+СТРОГИЕ ЗАПРЕТЫ:
+1. Имя и фамилию игрока пиши ВСЕГДА ПОЛНОСТЬЮ И ТОЛЬКО ЛАТИНИЦЕЙ (например: Berkly Catton, а НЕ Беркли Кэттон и НЕ просто Catton)!
+2. Травму в скобках переводи на русский (например: (fractured patella) -> (перелом надколенника)). Никаких английских диагнозов!
+3. НИКОГДА не додумывай IR или LTIR, если этих букв нет в английском заголовке!
+4. НИКОГДА не пиши, против кого играет команда (никаких "против ...").
+5. Команда в строке 1 ДОЛЖНА БЫТЬ строго командой самого игрока.
+6. Верни SKIP только если текст полностью пустой или рекламный.
 """
 
 def _call_single_provider(provider: Dict[str, Any], user_msg: str) -> str:
-    """Выполняет запрос к конкретному провайдеру (родной Gemini REST API или OpenAI-совместимый)"""
+    timeout_sec = provider.get("timeout", 15)
     if provider["type"] == "gemini_rest":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{provider['model']}:generateContent?key={provider['api_key']}"
         payload = {
@@ -212,7 +211,7 @@ def _call_single_provider(provider: Dict[str, Any], user_msg: str) -> str:
             "contents": [{"role": "user", "parts": [{"text": user_msg}]}],
             "generationConfig": provider["gen_config"]
         }
-        resp = requests.post(url, json=payload, timeout=25)
+        resp = requests.post(url, json=payload, timeout=timeout_sec)
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:250]}")
         data = resp.json()
@@ -226,17 +225,16 @@ def _call_single_provider(provider: Dict[str, Any], user_msg: str) -> str:
                 {"role": "system", "content": AI_SYSTEM_PROMPT},
                 {"role": "user", "content": user_msg}
             ],
-            timeout=25,
+            timeout=timeout_sec,
             **provider["extra"]
         )
         return (response.choices[0].message.content or "").strip()
 
 def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -> Tuple[Optional[str], str]:
-    """Каскад нейросетей: пробует провайдеров по очереди до первого успешного ответа"""
     if not AI_PROVIDERS:
         return None, ""
 
-    user_msg = f"Игрок: {player} ({pos})\nКоманда игрока: {team}\nЗаголовок:\n{clean_headline}"
+    user_msg = f"Игрок (имя писать латиницей точно так же!): {player} ({pos})\nКоманда игрока: {team}\nЗаголовок:\n{clean_headline}"
 
     for provider in AI_PROVIDERS:
         p_name = provider["name"]
@@ -686,7 +684,7 @@ if __name__ == "__main__":
     test_pos = "C"
     test_team = "Seattle Kraken"
     test_headline = "Catton (fractured patella) will be out for the next 5+ months as he recovers from a successful surgery."
-    user_msg = f"Игрок: {test_player} ({test_pos})\nКоманда игрока: {test_team}\nЗаголовок:\n{test_headline}"
+    user_msg = f"Игрок (имя писать латиницей точно так же!): {test_player} ({test_pos})\nКоманда игрока: {test_team}\nЗаголовок:\n{test_headline}"
 
     results_log = []
     for p in AI_PROVIDERS:
