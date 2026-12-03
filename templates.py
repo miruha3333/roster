@@ -99,36 +99,62 @@ SEEN_EVENTS: Set[str] = set()
 # ==================== НАСТРОЙКА КАСКАДА НЕЙРОСЕТЕЙ ====================
 AI_PROVIDERS: List[Dict[str, Any]] = []
 
+raw_openai = os.getenv("OPENAI_API_KEY", "").strip()
+raw_gemini = os.getenv("GEMINI_API_KEY", "").strip()
+raw_groq = os.getenv("GROQ_API_KEY", "").strip()
+
+# Автоопределение, если ключ от Gemini или Groq положили в OPENAI_API_KEY
+if raw_openai.startswith("AIza") and not raw_gemini:
+    raw_gemini = raw_openai
+    raw_openai = ""
+elif raw_openai.startswith("gsk_") and not raw_groq:
+    raw_groq = raw_openai
+    raw_openai = ""
+
 if OpenAI is not None:
-    if os.getenv("OPENAI_API_KEY"):
+    if raw_gemini:
+        gemini_client = OpenAI(
+            api_key=raw_gemini,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/"
+        )
+        # 1. Главная: Gemini 4 Hydrogen
+        AI_PROVIDERS.append({
+            "name": "Gemini 4 Hydrogen",
+            "client": gemini_client,
+            "model": "gemini-4-hydrogen",
+            "extra": {"reasoning_effort": "low", "max_tokens": 2048}
+        })
+        # 2. Запасная №1: Gemini 3.8 Flash
+        AI_PROVIDERS.append({
+            "name": "Gemini 3.8 Flash",
+            "client": gemini_client,
+            "model": "gemini-3.8-flash",
+            "extra": {"temperature": 0.1, "max_tokens": 200}
+        })
+    if raw_openai:
+        # 3. Запасная №2: OpenAI
         AI_PROVIDERS.append({
             "name": "OpenAI",
-            "client": OpenAI(api_key=os.getenv("OPENAI_API_KEY")),
-            "model": "gpt-4o-mini"
+            "client": OpenAI(api_key=raw_openai),
+            "model": "gpt-4o-mini",
+            "extra": {"temperature": 0.1, "max_tokens": 200}
         })
-    if os.getenv("GEMINI_API_KEY"):
-        AI_PROVIDERS.append({
-            "name": "Gemini",
-            "client": OpenAI(
-                api_key=os.getenv("GEMINI_API_KEY"),
-                base_url="https://generativelanguage.googleapis.com/v1beta/openai/"
-            ),
-            "model": "gemini-3.8-flash"
-        })
-    if os.getenv("GROQ_API_KEY"):
+    if raw_groq:
+        # 4. Запасная №3: Groq
         AI_PROVIDERS.append({
             "name": "Groq",
             "client": OpenAI(
-                api_key=os.getenv("GROQ_API_KEY"),
+                api_key=raw_groq,
                 base_url="https://api.groq.com/openai/v1"
             ),
-            "model": "openai/gpt-oss-120b"
+            "model": "openai/gpt-oss-120b",
+            "extra": {"temperature": 0.1, "max_tokens": 1024}
         })
 
 if OpenAI is None:
     print("[!] AI отключен: не установлена библиотека 'openai' (проверьте requirements.txt)")
 elif not AI_PROVIDERS:
-    print("[!] AI отключен: не найден ни один ключ (OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY)")
+    print("[!] AI отключен: не найден ни один ключ (GEMINI_API_KEY / OPENAI_API_KEY / GROQ_API_KEY)")
 else:
     active_names = " -> ".join(p["name"] for p in AI_PROVIDERS)
     print(f"[*] AI-модули подключены (каскад: {active_names})")
@@ -159,11 +185,14 @@ AI_SYSTEM_PROMPT = """
 1. НИКОГДА не пиши, против кого играет команда (никаких "против ...").
 2. Команда в строке 1 ДОЛЖНА БЫТЬ строго командой самого игрока.
 3. Имя хоккеиста и амплуа ВСЕГДА идут первыми в строке 2 сразу после эмодзи!
-4. Не выбрасывай важные детали вроде сроков восстановления (5+ месяцев) или операции.
-5. Если в тексте нет никакого события (просто общие рассуждения/статистика без новости), верни ровно одно слово: SKIP
+4. Не выбрасывай важные детали вроде сроков восстановления или операции.
+5. Обязательно переведи новость, если в ней есть хоть какое-то событие с игроком. Верни SKIP только если текст полностью пустой или рекламный.
 """
 
 def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -> Tuple[Optional[str], str]:
+    """
+    Каскад нейросетей: пробует провайдеров по очереди (Hydrogen -> 3.8 Flash -> OpenAI -> Groq).
+    """
     if not AI_PROVIDERS:
         return None, ""
 
@@ -179,12 +208,14 @@ def ai_format_or_filter(player: str, pos: str, team: str, clean_headline: str) -
                     {"role": "system", "content": AI_SYSTEM_PROMPT},
                     {"role": "user", "content": user_msg}
                 ],
-                temperature=0.1,
-                max_tokens=150,
-                timeout=15
+                timeout=25,
+                **provider["extra"]
             )
-            res = response.choices[0].message.content.strip()
-            if "SKIP" in res or res == "SKIP":
+            res = (response.choices[0].message.content or "").strip()
+            if not res:
+                print(f"[AI -> {p_name}] Пустой ответ. Пробую следующую модель...")
+                continue
+            if res == "SKIP":
                 print(f"[AI -> {p_name}] Модель вернула SKIP для {player}")
                 return None, ""
             lines = [l.strip() for l in res.split("\n") if l.strip()]
@@ -379,7 +410,6 @@ def build_telegram_post(
     elif "scratch" in low or "press box" in low:
         event_type, emoji, act = "scratch", "❌", f"останется в запасе{day_next_str}"
 
-    # Ловит Уоррена Фёгеля ("will likely return") и все аналогичные возвращения
     elif any(k in low for k in [
         "draw back into", "return to the lineup", "re-enter the lineup", 
         "enter the lineup", "draw into", "draw in", "back in",
@@ -617,3 +647,42 @@ def build_telegram_post(
     safe_act = html.escape(act, quote=False)
 
     return _ret(f"<b>{safe_team}</b>\n{emoji} {safe_prefix} {safe_act}", ai_name="")
+
+# ==================== АВТОТЕСТ НЕЙРОСЕТЕЙ (ЗАПУСК: python templates.py) ====================
+if __name__ == "__main__":
+    print("\n=== ТЕСТ ПОДКЛЮЧЁННЫХ НЕЙРОСЕТЕЙ ===")
+    test_player = "Berkly Catton"
+    test_pos = "C"
+    test_team = "Seattle Kraken"
+    test_headline = "Catton (fractured patella) will be out for the next 5+ months as he recovers from a successful surgery."
+
+    results_log = []
+    for p in AI_PROVIDERS:
+        p_name = p["name"]
+        try:
+            resp = p["client"].chat.completions.create(
+                model=p["model"],
+                messages=[
+                    {"role": "system", "content": AI_SYSTEM_PROMPT},
+                    {"role": "user", "content": f"Игрок: {test_player} ({test_pos})\nКоманда игрока: {test_team}\nЗаголовок:\n{test_headline}"}
+                ],
+                timeout=25,
+                **p["extra"]
+            )
+            out = (resp.choices[0].message.content or "").strip()
+            print(f"[✓] {p_name} РАБОТАЕТ:\n{out}\n")
+            results_log.append(f"✅ <b>{p_name}</b>:\n{html.escape(out, quote=False)}")
+        except Exception as e:
+            print(f"[✗] {p_name} ОШИБКА: {e}\n")
+            results_log.append(f"❌ <b>{p_name}</b>: <code>{html.escape(str(e), quote=False)}</code>")
+
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    admin_id = os.getenv("TELEGRAM_ADMIN_ID")
+    if bot_token and admin_id:
+        import requests
+        msg = "🧪 <b>Тест подключённых нейросетей:</b>\n\n" + ("\n\n".join(results_log) if results_log else "⚠️ Нет подключённых ключей AI!")
+        requests.post(
+            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+            json={"chat_id": admin_id, "text": msg, "parse_mode": "HTML"},
+            timeout=15
+        )
