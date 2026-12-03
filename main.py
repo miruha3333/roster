@@ -16,7 +16,6 @@ from database import (
 from templates import build_telegram_post, filter_unique_trades
 from scraper import fetch_player_news
 
-# Ваш личный Telegram ID для отчетов о пропусках и постах нейросети
 TELEGRAM_ADMIN_ID = os.getenv("TELEGRAM_ADMIN_ID", "")
 
 def send_telegram_message(text: str, chat_id: str = TELEGRAM_CHANNEL_ID, retries: int = 3) -> bool:
@@ -80,8 +79,7 @@ def main():
         if is_already_published(n_hash):
             continue
 
-        # Получаем готовый пост и флаг used_ai (использовалась ли нейросеть)
-        post_text, used_ai = build_telegram_post(
+        post_text, ai_name = build_telegram_post(
             player=item["player"],
             pos_en=item["position"],
             team=item["team"],
@@ -105,7 +103,7 @@ def main():
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             continue
 
-        tag = " [AI]" if used_ai else ""
+        tag = f" [AI: {ai_name}]" if ai_name else ""
         print(f"[+] Публикация новости{tag}: {item['player']} ({item['category']})")
         success = send_telegram_message(post_text, chat_id=TELEGRAM_CHANNEL_ID)
 
@@ -113,14 +111,18 @@ def main():
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             print(f"[✓] Опубликовано в Telegram{tag}: {item['player']}")
 
-            # Если перевод делала нейросеть — уведомляем админа в личку!
-            if used_ai and TELEGRAM_ADMIN_ID:
+            # Каждая новость, переведенная нейросетью, отправляется вам в личку для создания шаблона!
+            if ai_name and TELEGRAM_ADMIN_ID:
                 p_safe = html.escape(item["player"], quote=False)
+                pos_safe = html.escape(item["position"], quote=False)
+                team_safe = html.escape(item["team"], quote=False)
+                cat_safe = html.escape(item["category"], quote=False)
                 raw_safe = html.escape(item["text"], quote=False)
                 ai_notice = (
-                    f"🤖 <b>Этот пост перевела нейросеть:</b>\n\n"
-                    f"<b>Оригинал ({p_safe}):</b>\n<code>{raw_safe}</code>\n\n"
-                    f"<b>Отправлено в канал:</b>\n{post_text}"
+                    f"🤖 <b>Переведено нейросетью ({ai_name}) — нужен шаблон:</b>\n\n"
+                    f"<b>Данные:</b> {p_safe} ({pos_safe}) | {team_safe} | {cat_safe}\n"
+                    f"<b>Оригинал:</b>\n<code>{raw_safe}</code>\n\n"
+                    f"<b>Вышло в канал:</b>\n{post_text}"
                 )
                 send_telegram_message(ai_notice, chat_id=TELEGRAM_ADMIN_ID)
 
@@ -128,7 +130,6 @@ def main():
         else:
             print(f"[!] Не удалось опубликовать в Telegram: {item['player']}")
 
-    # Отправляем личный отчет админу о пропущенных новостях
     if skipped_notifications and TELEGRAM_ADMIN_ID:
         report_lines = [msg for _, msg in skipped_notifications]
         report_text = "⚠️ <b>Пропущены новости (не справились ни шаблон, ни AI):</b>\n\n" + "\n\n".join(report_lines)
