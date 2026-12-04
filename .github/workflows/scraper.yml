@@ -11,6 +11,11 @@ on:
         type: boolean
         default: false
 
+# Запрещаем одновременный запуск двух копий бота (ставим в очередь)
+concurrency:
+  group: scraper-bot
+  cancel-in-progress: false
+
 jobs:
   run-scraper:
     runs-on: ubuntu-latest
@@ -57,4 +62,8 @@ jobs:
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
           git add news.db
-          git diff --staged --quiet || (git commit -m "chore: обновить базу данных новостей" && git push)
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: обновить базу данных новостей"
+            git pull --rebase origin main || (git rebase --abort && git pull --no-rebase -X ours --no-edit origin main)
+            git push
+          fi
