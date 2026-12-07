@@ -1,7 +1,6 @@
 name: DailyFaceoff Auto-Poster
 
 on:
-  # Встроенный schedule убран, чтобы не конфликтовать с cron-job.org
   workflow_dispatch:
     inputs:
       test_ai:
@@ -9,11 +8,6 @@ on:
         required: false
         type: boolean
         default: false
-
-# Строгая очередь: две копии бота никогда не запустятся одновременно
-concurrency:
-  group: scraper-bot
-  cancel-in-progress: false
 
 jobs:
   run-scraper:
