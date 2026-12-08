@@ -96,6 +96,8 @@ SHOW_INJURY_EVENTS = {
     "practice_after_leaving", "practice_morning_skate", "practice_returning",
     "will_play_probable", "will_play_possible", "missed_skate",
     "missed_practice", "day_to_day", "out_season", "out_indefinitely"
+    "missed_practice", "day_to_day", "out_season", "out_indefinitely",
+    "out_another_week", "cleared_return", "no_travel_trip", "month_to_month"
 }
 
 SEEN_EVENTS: Set[str] = set()
@@ -422,6 +424,18 @@ def build_telegram_post(
     elif any(k in low for k in ["left", "leaves", "exited", "exits"]) and any(g in low for g in ["game", "ice", "match"]):
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
+        # ==================== НОВЫЕ ШАБЛОНЫ (СРОКИ / ДОПУСК / ВЫЕЗД) ====================
+    elif "another week" in low and ("sidelined" in low or "out" in low):
+        event_type, emoji, act = "out_another_week", "⛔️", "не сыграет в течение еще одной недели"
+
+    elif "month-to-month" in low:
+        event_type, emoji, act = "month_to_month", "🚑", "выбыл на срок от нескольких недель до месяца"
+
+    elif "cleared to return" in low:
+        event_type, emoji, act = "cleared_return", "✅", "возвращается в основной состав"
+
+    elif any(k in low for k in ["will not travel", "won't travel", "not travel", "not traveling"]) and "road trip" in low:
+        event_type, emoji, act = "no_travel_trip", "⛔️", "не полетит с командой на предстоящую выездную серию"
 
     # ==================== 3. ПРОПУСК МАТЧА ====================
     elif any(k in low for k in [
