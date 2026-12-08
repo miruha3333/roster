@@ -69,6 +69,7 @@ INJURIES_MAP = {
     "upper-body": "травма верхней части тела", "upper body": "травма верхней части тела",
     "lower-body": "травма нижней части тела", "lower body": "травма нижней части тела",
     "undisclosed": "характер травмы не раскрывается", "illness": "болезнь",
+    "fractured throat": "перелом гортани", "throat": "травма горла",
     "fractured patella": "перелом надколенника", "patella": "коленная чашечка",
     "fractured skull": "перелом черепа", "skull fracture": "перелом черепа",
     "concussion": "сотрясение мозга",
@@ -430,6 +431,9 @@ def build_telegram_post(
 
     elif "month-to-month" in low:
         event_type, emoji, act = "month_to_month", "🚑", "выбыл на срок от нескольких недель до месяца"
+
+    elif "week-to-week" in low:
+        event_type, emoji, act = "week_to_week", "⚠️", "выбыл на несколько недель (статус week-to-week)"
 
     elif "cleared to return" in low:
         event_type, emoji, act = "cleared_return", "✅", "возвращается в основной состав"
