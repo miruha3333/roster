@@ -50,8 +50,11 @@ def is_already_published(news_hash: str) -> bool:
         cursor.execute("SELECT 1 FROM posted_news WHERE news_hash = ?", (news_hash,))
         return cursor.fetchone() is not None
 
-def is_post_already_published(post_text: str, days_window: int = 7) -> bool:
-    """Проверяет, публиковался ли такой готовый пост за последние days_window дней"""
+def is_post_already_published(post_text: str, hours_window: int = 168) -> bool:
+    """
+    Проверяет, публиковался ли такой готовый пост за последние hours_window часов.
+    Для вратарей и звеньев — 18 часов (1 игровой день), для травм и контрактов — 168 часов (7 дней).
+    """
     if not post_text:
         return False
     post_hash = generate_post_hash(post_text)
@@ -63,7 +66,7 @@ def is_post_already_published(post_text: str, days_window: int = 7) -> bool:
             WHERE (post_hash = ? OR post_text = ?)
               AND created_at >= datetime('now', ?)
             """,
-            (post_hash, post_text, f"-{days_window} days")
+            (post_hash, post_text, f"-{hours_window} hours")
         )
         return cursor.fetchone() is not None
 
