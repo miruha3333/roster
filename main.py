@@ -43,7 +43,7 @@ def send_telegram_message(text: str, chat_id: str = TELEGRAM_CHANNEL_ID, retries
             
     return False
 
-def is_too_old(source_date_str: str, max_days: int = 3) -> bool:
+def is_too_old(source_date_str: str, max_days: int = 2) -> bool:
     if not source_date_str:
         return False
     try:
@@ -68,7 +68,8 @@ def main():
     for item in reversed(news_list):
         source_date = item.get("source") or today_str
 
-        if item.get("source") and is_too_old(item["source"], max_days=3):
+        # Пропускаем новости старше 2 дней
+        if item.get("source") and is_too_old(item["source"], max_days=2):
             continue
 
         if item.get("category") == "Goalie Start":
@@ -98,8 +99,11 @@ def main():
                 skipped_notifications.append((n_hash, f"• <b>{p_safe}</b> ({c_safe}):\n<code>{t_safe}</code>"))
             continue
 
-        if is_post_already_published(post_text, days_window=7):
-            print(f"[-] Пропущен дубль (уже выходил за последние 7 дней): {item['player']}")
+        # Умное окно дублей: для вратарей и звеньев — 18 часов (один матч), для остальных — 7 дней (168 ч)
+        dup_hours = 18 if item.get("category") in ["Goalie Start", "Line Change"] else 168
+
+        if is_post_already_published(post_text, hours_window=dup_hours):
+            print(f"[-] Пропущен дубль (за {dup_hours} ч., дата на сайте {source_date}): {item['player']} | {item['text']}")
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             continue
 
@@ -111,7 +115,6 @@ def main():
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             print(f"[✓] Опубликовано в Telegram{tag}: {item['player']}")
 
-            # Каждая новость, переведенная нейросетью, отправляется вам в личку для создания шаблона!
             if ai_name and TELEGRAM_ADMIN_ID:
                 p_safe = html.escape(item["player"], quote=False)
                 pos_safe = html.escape(item["position"], quote=False)
