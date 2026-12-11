@@ -271,6 +271,7 @@ def format_years(years: int) -> str:
 
 def clean_trade_assets(text: str) -> str:
     t = text.strip().rstrip(".,")
+    t = re.sub(r"\bfuture considerations\b", "будущую компенсацию", t, flags=re.I)
     t = re.sub(r"(?:a\s+)?(\d{4})\s+(\d+)(?:st|nd|rd|th)[-\s]round\s+pick(?:\s*\([^\)]+\))?", r"драфт-пик \2-го раунда (\1)", t, flags=re.I)
     t = re.sub(r"(?:a\s+)?(\d+)(?:st|nd|rd|th)[-\s]round\s+pick(?:\s*\([^\)]+\))?", r"драфт-пик \1-го раунда", t, flags=re.I)
     t = re.sub(r"\((\d+)%\s+(?:retained\s+salary|salary\s+retained)\)", r"(с удержанием \1% зарплаты)", t, flags=re.I)
@@ -345,8 +346,8 @@ def extract_only_bold_line(text: str) -> str:
     if not headline:
         headline = lines[0] if lines else norm.strip()
         
-    # Не режем заголовок на сокращениях "vs." и "St."!
-    sentence_match = re.split(r'(?<!\bvs)(?<!\bSt)\.\s+', headline, flags=re.I)
+    # Не режем заголовок на сокращениях "vs.", "St." и инициалах ("J.T.")!
+    sentence_match = re.split(r'(?<!\bvs)(?<!\bSt)(?<!\.[A-Z])\.\s+', headline, flags=re.I)
     if sentence_match and len(sentence_match[0].split()) >= 3:
         return sentence_match[0].strip().rstrip(".") + "."
         
@@ -568,10 +569,10 @@ def build_telegram_post(
         dest = extract_farm_team(clean, action="to")
         emoji, act = "⬇️", f"отправлен в {dest} (AHL)"
 
-    # ==================== 12. ДРАФТ ОТКАЗОВ (WAIVERS) ====================
+    # ==================== 12. ДРАФТ ОТКАЗОВ (WAIVERS - ИСПРАВЛЕНЫ ДВУХСЛОВНЫЕ КЛУБЫ) ====================
     elif category == "Waiver Move" or any(k in low for k in ["waiver", "waivers"]):
-        claim_match_direct = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?(?:claimed|acquired)\s+(.+?)\s+off\s+(?:of\s+)?waivers\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)[\.\s$]", clean, re.I)
-        claim_match_inv = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?claimed\s+(.+?)\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)\s+(?:off\s+(?:of\s+)?waivers|on\s+[a-z]+)[\.\s$]", clean, re.I)
+        claim_match_direct = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?(?:claimed|acquired)\s+(.+?)\s+off\s+(?:of\s+)?waivers\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)(?:\s+on\s+[a-z]+)?\.?$", clean, re.I)
+        claim_match_inv = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?claimed\s+(.+?)\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)\s+(?:off\s+(?:of\s+)?waivers|on\s+[a-z]+)\.?$", clean, re.I)
 
         if claim_match_direct or claim_match_inv:
             m = claim_match_direct if claim_match_direct else claim_match_inv
@@ -597,10 +598,10 @@ def build_telegram_post(
             event_type = "waiver_placed"
             emoji, act = "⚠️", f"выставлен на драфт отказов (waivers){day_str}"
 
-    # ==================== 13. ОБМЕНЫ (TRADES) ====================
+    # ==================== 13. ОБМЕНЫ (TRADES - ИСПРАВЛЕНА ОБРЕЗКА ФАМИЛИИ!) ====================
     elif "acquired" in low and ("from" in low or "for" in low):
         event_type = "trade"
-        t_match = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?acquired\s+(.+?)\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)\s+for\s+(.+?)[\.\s$]", clean, re.I)
+        t_match = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?acquired\s+(.+?)\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)\s+for\s+(.+?)\.?$", clean, re.I)
         if t_match:
             acq_raw, got_raw, from_raw, for_raw = t_match.groups()
             acq_team = team
