@@ -68,7 +68,6 @@ def main():
     for item in reversed(news_list):
         source_date = item.get("source") or today_str
 
-        # Пропускаем новости старше 2 дней
         if item.get("source") and is_too_old(item["source"], max_days=2):
             continue
 
@@ -91,6 +90,12 @@ def main():
         )
 
         if not post_text:
+            # Если это просто дубль в одной пачке — молча пропускаем без тревоги в личку
+            if ai_name == "DUPLICATE":
+                print(f"[-] Пропущен дубль внутри ленты: {item['player']} ({item['category']})")
+                mark_as_published(n_hash, item["player"], item["category"], "")
+                continue
+
             print(f"[-] Пропущено (не подошло под формат): {item['player']} ({item['category']})")
             if not is_skip_alerted(n_hash):
                 p_safe = html.escape(item["player"], quote=False)
@@ -99,7 +104,6 @@ def main():
                 skipped_notifications.append((n_hash, f"• <b>{p_safe}</b> ({c_safe}):\n<code>{t_safe}</code>"))
             continue
 
-        # Умное окно дублей: для вратарей и звеньев — 18 часов (один матч), для остальных — 7 дней (168 ч)
         dup_hours = 18 if item.get("category") in ["Goalie Start", "Line Change"] else 168
 
         if is_post_already_published(post_text, hours_window=dup_hours):
