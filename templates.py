@@ -91,7 +91,6 @@ CATEGORY_HEADERS = {
     "trade", "signing", "waiver move", "roster moves", "source:"
 }
 
-# Типы событий, при которых характер травмы/причины В СКОБКАХ выводится обязательно
 SHOW_INJURY_EVENTS = {
     "out", "gtd", "left_game", "injury_miss_period", "week_to_week",
     "ir_placed", "chance_return", "practice_skating", "practice_contact",
@@ -104,7 +103,7 @@ SHOW_INJURY_EVENTS = {
 
 SEEN_EVENTS: Set[str] = set()
 
-# ==================== НАСТРОЙКА ОПТИМАЛЬНОГО КАСКАДА НЕЙРОСЕТЕЙ ====================
+# ==================== КАСКАД НЕЙРОСЕТЕЙ: ОТ САМЫХ УМНЫХ К САМЫМ ПРОСТЫМ ====================
 AI_PROVIDERS: List[Dict[str, Any]] = []
 
 raw_openai = os.getenv("OPENAI_API_KEY", "").strip()
@@ -118,6 +117,64 @@ if raw_openai and not raw_openai.startswith("sk-"):
         raw_groq = raw_openai
     raw_openai = ""
 
+groq_client = OpenAI(api_key=raw_groq, base_url="https://api.groq.com/openai/v1") if (OpenAI is not None and raw_groq) else None
+
+# 1. Самая умная: Gemini 4 Hydrogen
+if raw_gemini:
+    AI_PROVIDERS.append({
+        "name": "Gemini 4 Hydrogen",
+        "type": "gemini_rest",
+        "api_key": raw_gemini,
+        "model": "gemini-4-hydrogen",
+        "gen_config": {"maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "low"}},
+        "timeout": 8
+    })
+
+# 2. Вторая по уму: Gemini 3.8 Flash
+if raw_gemini:
+    AI_PROVIDERS.append({
+        "name": "Gemini 3.8 Flash",
+        "type": "gemini_rest",
+        "api_key": raw_gemini,
+        "model": "gemini-3.8-flash",
+        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300},
+        "timeout": 8
+    })
+
+# 3. Третья по уму: Groq GPT-OSS 120B (120B параметров)
+if groq_client:
+    AI_PROVIDERS.append({
+        "name": "Groq (120B)",
+        "type": "openai_compat",
+        "client": groq_client,
+        "model": "openai/gpt-oss-120b",
+        "extra": {"temperature": 0.1, "max_tokens": 1024},
+        "timeout": 12
+    })
+
+# 4. Четвертая: Groq Qwen 3.8 27B
+if groq_client:
+    AI_PROVIDERS.append({
+        "name": "Groq (Qwen 27B)",
+        "type": "openai_compat",
+        "client": groq_client,
+        "model": "qwen/qwen3.8-27b",
+        "extra": {"temperature": 0.1, "max_tokens": 1024},
+        "timeout": 12
+    })
+
+# 5. Пятая: OpenAI GPT-4o-mini (если есть платный sk- ключ)
+if OpenAI is not None and raw_openai:
+    AI_PROVIDERS.append({
+        "name": "OpenAI (4o-mini)",
+        "type": "openai_compat",
+        "client": OpenAI(api_key=raw_openai),
+        "model": "gpt-4o-mini",
+        "extra": {"temperature": 0.1, "max_tokens": 200},
+        "timeout": 12
+    })
+
+# 6. Шестая (облегчённая): Gemini 3.5 Flash-Lite
 if raw_gemini:
     AI_PROVIDERS.append({
         "name": "Gemini 3.5 Flash-Lite",
@@ -128,16 +185,8 @@ if raw_gemini:
         "timeout": 12
     })
 
-if OpenAI is not None and raw_groq:
-    groq_client = OpenAI(api_key=raw_groq, base_url="https://api.groq.com/openai/v1")
-    AI_PROVIDERS.append({
-        "name": "Groq (120B)",
-        "type": "openai_compat",
-        "client": groq_client,
-        "model": "openai/gpt-oss-120b",
-        "extra": {"temperature": 0.1, "max_tokens": 1024},
-        "timeout": 12
-    })
+# 7. Седьмая (самая лёгкая): Groq GPT-OSS 20B
+if groq_client:
     AI_PROVIDERS.append({
         "name": "Groq (20B)",
         "type": "openai_compat",
@@ -147,31 +196,11 @@ if OpenAI is not None and raw_groq:
         "timeout": 12
     })
 
-if raw_gemini:
-    AI_PROVIDERS.append({
-        "name": "Gemini 3.8 Flash",
-        "type": "gemini_rest",
-        "api_key": raw_gemini,
-        "model": "gemini-3.8-flash",
-        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300},
-        "timeout": 12
-    })
-
-if OpenAI is not None and raw_openai:
-    AI_PROVIDERS.append({
-        "name": "OpenAI",
-        "type": "openai_compat",
-        "client": OpenAI(api_key=raw_openai),
-        "model": "gpt-4o-mini",
-        "extra": {"temperature": 0.1, "max_tokens": 200},
-        "timeout": 12
-    })
-
 if not AI_PROVIDERS:
     print("[!] AI отключен: не найден ни один рабочий ключ (GEMINI_API_KEY / GROQ_API_KEY / OPENAI_API_KEY)")
 else:
     active_names = " -> ".join(p["name"] for p in AI_PROVIDERS)
-    print(f"[*] AI-модули подключены (каскад: {active_names})")
+    print(f"[*] AI-модули подключены (от умных к простым: {active_names})")
 
 AI_SYSTEM_PROMPT = """
 Ты — строгий редактор русскоязычного Telegram-канала о хоккее и НХЛ.
@@ -206,7 +235,7 @@ AI_SYSTEM_PROMPT = """
 """
 
 def _call_single_provider(provider: Dict[str, Any], user_msg: str) -> str:
-    timeout_sec = provider.get("timeout", 15)
+    timeout_sec = provider.get("timeout", 12)
     if provider["type"] == "gemini_rest":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{provider['model']}:generateContent?key={provider['api_key']}"
         payload = {
@@ -346,7 +375,6 @@ def extract_only_bold_line(text: str) -> str:
     if not headline:
         headline = lines[0] if lines else norm.strip()
         
-    # Не режем заголовок на сокращениях "vs.", "St." и инициалах ("J.T.")!
     sentence_match = re.split(r'(?<!\bvs)(?<!\bSt)(?<!\.[A-Z])\.\s+', headline, flags=re.I)
     if sentence_match and len(sentence_match[0].split()) >= 3:
         return sentence_match[0].strip().rstrip(".") + "."
@@ -430,7 +458,7 @@ def build_telegram_post(
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
 
-    # ==================== 3. ДОПОЛНИТЕЛЬНЫЕ СТАТУСЫ (СРОКИ / ВЫЕЗД / ДОПУСК) ====================
+    # ==================== 3. ДОПОЛНИТЕЛЬНЫЕ СТАТУСЫ ====================
     elif "another week" in low and ("sidelined" in low or "out" in low):
         event_type, emoji, act = "out_another_week", "⛔️", "не сыграет в течение еще одной недели"
 
@@ -569,7 +597,7 @@ def build_telegram_post(
         dest = extract_farm_team(clean, action="to")
         emoji, act = "⬇️", f"отправлен в {dest} (AHL)"
 
-    # ==================== 12. ДРАФТ ОТКАЗОВ (WAIVERS - ИСПРАВЛЕНЫ ДВУХСЛОВНЫЕ КЛУБЫ) ====================
+    # ==================== 12. ДРАФТ ОТКАЗОВ (WAIVERS) ====================
     elif category == "Waiver Move" or any(k in low for k in ["waiver", "waivers"]):
         claim_match_direct = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?(?:claimed|acquired)\s+(.+?)\s+off\s+(?:of\s+)?waivers\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)(?:\s+on\s+[a-z]+)?\.?$", clean, re.I)
         claim_match_inv = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?claimed\s+(.+?)\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)\s+(?:off\s+(?:of\s+)?waivers|on\s+[a-z]+)\.?$", clean, re.I)
@@ -598,7 +626,7 @@ def build_telegram_post(
             event_type = "waiver_placed"
             emoji, act = "⚠️", f"выставлен на драфт отказов (waivers){day_str}"
 
-    # ==================== 13. ОБМЕНЫ (TRADES - ИСПРАВЛЕНА ОБРЕЗКА ФАМИЛИИ!) ====================
+    # ==================== 13. ОБМЕНЫ (TRADES) ====================
     elif "acquired" in low and ("from" in low or "for" in low):
         event_type = "trade"
         t_match = re.search(r"([a-z\s\.\-]+?)\s+(?:has\s+)?acquired\s+(.+?)\s+from\s+(?:the\s+)?([a-z\s\.\-]+?)\s+for\s+(.+?)\.?$", clean, re.I)
@@ -709,7 +737,7 @@ def build_telegram_post(
             dedup_key = f"{player.strip().lower()}:{event_type}"
 
         if dedup_key in SEEN_EVENTS:
-            return _ret(None, ai_name="")
+            return _ret(None, ai_name="DUPLICATE")
         SEEN_EVENTS.add(dedup_key)
 
     inj = get_injury_type(clean)
