@@ -1,5 +1,7 @@
 import re
+import json
 import requests
+from datetime import datetime
 from bs4 import BeautifulSoup
 from typing import List, Dict
 
@@ -24,6 +26,55 @@ def _clean_team_name(raw_team: str) -> str:
     t = raw_team.strip(" |•-")
     t = re.sub(r"\s+[A-Z]{2,4}$", "", t).strip()
     return t
+
+
+def _parse_iso_to_short(iso_str: str) -> str:
+    """Преобразует ISO-дату '2026-12-22T18:30:00Z' в 'Dec 22, 2026'."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(iso_str))
+    if not m:
+        return ""
+    try:
+        dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return dt.strftime("%b %d, %Y").replace(" 0", " ")
+    except Exception:
+        return ""
+
+
+def _extract_dates_from_next_data(soup) -> Dict[str, str]:
+    """Достаёт реальные даты публикаций из скрытого JSON Next.js (<script id='__NEXT_DATA__'>)."""
+    dates_map: Dict[str, str] = {}
+    script = soup.find("script", id="__NEXT_DATA__")
+    if not script or not script.string:
+        return dates_map
+
+    try:
+        data = json.loads(script.string)
+    except Exception:
+        return dates_map
+
+    def _walk(obj):
+        if isinstance(obj, dict):
+            # Ищем объекты новостей, где есть заголовок/игрок и дата
+            date_val = obj.get("createdAt") or obj.get("publishedAt") or obj.get("updatedAt") or obj.get("date")
+            title_val = obj.get("newsTitle") or obj.get("headline") or obj.get("title") or obj.get("action")
+            player_val = obj.get("playerName") or (obj.get("player", {}).get("fullName") if isinstance(obj.get("player"), dict) else None)
+
+            if date_val:
+                short_dt = _parse_iso_to_short(date_val)
+                if short_dt:
+                    if isinstance(title_val, str) and len(title_val) > 10:
+                        dates_map[title_val.strip().lower()] = short_dt
+                    if isinstance(player_val, str) and len(player_val) > 3:
+                        dates_map[f"player:{player_val.strip().lower()}"] = short_dt
+
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item)
+
+    _walk(data)
+    return dates_map
 
 
 def _extract_header_info(article) -> tuple[str, str, str, object]:
@@ -67,11 +118,33 @@ def _extract_category(article, header_div) -> str:
     return "News"
 
 
-def _extract_source_date(article) -> str:
-    """Извлекает дату публикации из строки Source (например, 'Nov 28, 2026')."""
+def _extract_source_date(article, next_dates: Dict[str, str], headline: str, player: str) -> str:
+    """Извлекает дату из <time>, текста Source или JSON __NEXT_DATA__."""
+    # 1. Тег <time datetime="...">
+    time_tag = article.find("time")
+    if time_tag and time_tag.get("datetime"):
+        dt = _parse_iso_to_short(time_tag["datetime"])
+        if dt:
+            return dt
+
+    # 2. Текст внутри карточки (напр. "Dec 22, 2026" или "December 22, 2026")
     full_txt = article.get_text(" ", strip=True)
-    m = re.search(r"\b([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\b", full_txt)
-    return m.group(1) if m else ""
+    m = re.search(r"\b([A-Z][a-z]{2,8}\s+\d{1,2},\s+\d{4})\b", full_txt)
+    if m:
+        raw_d = m.group(1)
+        for fmt in ("%b %d, %Y", "%B %d, %Y"):
+            try:
+                return datetime.strptime(raw_d, fmt).strftime("%b %d, %Y").replace(" 0", " ")
+            except ValueError:
+                continue
+
+    # 3. Из скрытого JSON Next.js
+    if headline and headline.strip().lower() in next_dates:
+        return next_dates[headline.strip().lower()]
+    if player and f"player:{player.strip().lower()}" in next_dates:
+        return next_dates[f"player:{player.strip().lower()}"]
+
+    return ""
 
 
 def _extract_bold_headline(article, content_div, header_div, player: str) -> str:
@@ -115,6 +188,7 @@ def fetch_player_news() -> List[Dict[str, str]]:
         return []
 
     soup = BeautifulSoup(response.text, "html.parser")
+    next_dates = _extract_dates_from_next_data(soup)
     articles = soup.find_all("article")
     print(f"[*] Найдено блоков <article> на странице: {len(articles)}")
 
@@ -135,7 +209,7 @@ def fetch_player_news() -> List[Dict[str, str]]:
             continue
 
         category = _extract_category(article, header_div)
-        source_date = _extract_source_date(article)
+        source_date = _extract_source_date(article, next_dates, headline, player)
 
         news_list.append(
             {
