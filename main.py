@@ -62,19 +62,23 @@ def main():
     news_list = filter_unique_trades(raw_news)
     print(f"[*] Найдено новостей на странице: {len(news_list)}")
 
-    today_str = datetime.utcnow().strftime("%b %d, %Y")
     skipped_notifications = []
 
     for item in reversed(news_list):
-        source_date = item.get("source") or today_str
+        real_source_date = item.get("source", "")
 
-        if item.get("source") and is_too_old(item["source"], max_days=2):
+        # Пропускаем новости старше 2 дней (если дата с сайта определена)
+        if real_source_date and is_too_old(real_source_date, max_days=2):
             continue
 
-        if item.get("category") == "Goalie Start":
-            n_hash = generate_hash(item["player"], "Goalie Start", source_date)
+        # ВАЖНО: Никогда не подставляем today_str в хеш!
+        # Иначе в 00:00 UTC (02:00 по Киеву) хеш меняется и старые посты выходят заново.
+        if item.get("category") == "Goalie Start" and real_source_date:
+            n_hash = generate_hash(item["player"], "Goalie Start", real_source_date)
+        elif real_source_date:
+            n_hash = generate_hash(item["player"], item["category"], item["text"], real_source_date)
         else:
-            n_hash = generate_hash(item["player"], item["category"], item["text"], source_date)
+            n_hash = generate_hash(item["player"], item["category"], item["text"])
 
         if is_already_published(n_hash):
             continue
@@ -85,12 +89,11 @@ def main():
             team=item["team"],
             category=item["category"],
             text=item["text"],
-            source=source_date,
+            source=real_source_date,
             return_meta=True
         )
 
         if not post_text:
-            # Если это просто дубль в одной пачке — молча пропускаем без тревоги в личку
             if ai_name == "DUPLICATE":
                 print(f"[-] Пропущен дубль внутри ленты: {item['player']} ({item['category']})")
                 mark_as_published(n_hash, item["player"], item["category"], "")
@@ -107,7 +110,7 @@ def main():
         dup_hours = 18 if item.get("category") in ["Goalie Start", "Line Change"] else 168
 
         if is_post_already_published(post_text, hours_window=dup_hours):
-            print(f"[-] Пропущен дубль (за {dup_hours} ч., дата на сайте {source_date}): {item['player']} | {item['text']}")
+            print(f"[-] Пропущен дубль (за {dup_hours} ч., дата на сайте '{real_source_date or 'нет'}'): {item['player']} | {item['text']}")
             mark_as_published(n_hash, item["player"], item["category"], post_text)
             continue
 
