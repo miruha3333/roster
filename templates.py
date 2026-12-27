@@ -65,6 +65,13 @@ DAYS_MAP = {
     "saturday": "в субботу", "today": "сегодня", "tonight": "сегодня ночью"
 }
 
+MONTHS_GENITIVE = {
+    "january": "января", "february": "февраля", "march": "марта",
+    "april": "апреля", "may": "мая", "june": "июня",
+    "july": "июля", "august": "августа", "september": "сентября",
+    "october": "октября", "november": "ноября", "december": "декабря"
+}
+
 INJURIES_MAP = {
     "upper-body": "травма верхней части тела", "upper body": "травма верхней части тела",
     "lower-body": "травма нижней части тела", "lower body": "травма нижней части тела",
@@ -91,13 +98,16 @@ CATEGORY_HEADERS = {
     "trade", "signing", "waiver move", "roster moves", "source:"
 }
 
+# Типы событий, при которых характер травмы/причины В СКОБКАХ выводится обязательно
 SHOW_INJURY_EVENTS = {
     "out", "gtd", "left_game", "injury_miss_period", "week_to_week",
     "ir_placed", "chance_return", "practice_skating", "practice_contact",
     "practice_after_leaving", "practice_morning_skate", "practice_returning",
+    "practice_expected", "practice_day_to_day", "reevaluate",
     "will_play_probable", "will_play_possible", "missed_skate",
     "missed_practice", "day_to_day", "out_season", "out_indefinitely",
-    "out_another_week", "cleared_return", "no_travel_trip", "month_to_month",
+    "out_another_week", "out_month", "cleared_return", "no_travel_trip",
+    "no_travel_game", "travel_unclear", "month_to_month",
     "lineup_return", "will_play_road_trip", "option_to_play"
 }
 
@@ -130,18 +140,18 @@ if raw_gemini:
         "timeout": 8
     })
 
-# 2. Вторая по уму: Gemini 3.8 Flash
+# 2. Вторая по уму: Gemini 3.8 Flash (увеличен maxOutputTokens до 1024, чтобы не обрезало ответ)
 if raw_gemini:
     AI_PROVIDERS.append({
         "name": "Gemini 3.8 Flash",
         "type": "gemini_rest",
         "api_key": raw_gemini,
         "model": "gemini-3.8-flash",
-        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300},
+        "gen_config": {"temperature": 0.1, "maxOutputTokens": 1024},
         "timeout": 8
     })
 
-# 3. Третья по уму: Groq GPT-OSS 120B (120B параметров)
+# 3. Третья: Groq GPT-OSS 120B
 if groq_client:
     AI_PROVIDERS.append({
         "name": "Groq (120B)",
@@ -170,7 +180,7 @@ if OpenAI is not None and raw_openai:
         "type": "openai_compat",
         "client": OpenAI(api_key=raw_openai),
         "model": "gpt-4o-mini",
-        "extra": {"temperature": 0.1, "max_tokens": 200},
+        "extra": {"temperature": 0.1, "max_tokens": 300},
         "timeout": 12
     })
 
@@ -181,7 +191,7 @@ if raw_gemini:
         "type": "gemini_rest",
         "api_key": raw_gemini,
         "model": "gemini-3.5-flash-lite",
-        "gen_config": {"temperature": 0.1, "maxOutputTokens": 300},
+        "gen_config": {"temperature": 0.1, "maxOutputTokens": 1024},
         "timeout": 12
     })
 
@@ -383,7 +393,9 @@ def extract_only_bold_line(text: str) -> str:
 
 def _translate_period(raw_period: str) -> str:
     p = raw_period.strip()
+    p = re.sub(r"\bmore\s+", "ещё ", p, flags=re.I)
     p = re.sub(r"-?to-?", "–", p, flags=re.I)
+    p = re.sub(r"\s*-\s*", "–", p)
     p = re.sub(r"\bdays\b", "дней", p, flags=re.I)
     p = re.sub(r"\bday\b", "день", p, flags=re.I)
     p = re.sub(r"\bweeks\b", "недель", p, flags=re.I)
@@ -423,10 +435,42 @@ def build_telegram_post(
     day_str = f" {day}" if day else ""
     day_next_str = f" {day}" if day else " в ближайшем матче"
 
-    # ==================== 1. ШАНС НА ВОЗВРАЩЕНИЕ + ЛЕДОВЫЕ ТРЕНИРОВКИ ====================
-    if any(k in low for k in [
+    # ==================== 1. СЛОЖНЫЕ СТАТУСЫ ВОССТАНОВЛЕНИЯ И ПОЕЗДОК ====================
+    # Фантилли ("is travelling but it's unclear if he'll play")
+    if ("travelling" in low or "traveling" in low) and ("unclear" in low or "uncertain" in low):
+        event_type, emoji, act = "travel_unclear", "🤔", f"отправился с командой, но участие{day_str} под вопросом"
+
+    # Луукконен ("skated on Saturday and remains day-to-day")
+    elif any(s in low for s in ["skated", "skating"]) and "day-to-day" in low:
+        event_type, emoji, act = "practice_day_to_day", "🟡", f"катался на льду{day_str}, статус day-to-day"
+
+    # Остлунд ("skated ahead of practice ... and is getting close")
+    elif any(s in low for s in ["skated", "skating"]) and any(c in low for c in ["getting close", "nearing a return", "near a return", "close to returning"]):
+        event_type, emoji, act = "chance_return", "⏳", f"тренировался на льду{day_str} и близок к возвращению"
+
+    # Парех ("is expected to practice on Sunday and is nearing a return")
+    elif "practice" in low and any(c in low for c in ["getting close", "nearing a return", "near a return", "close to returning"]):
+        event_type, emoji, act = "practice_expected", "⏳", f"вероятно проведёт тренировку{day_str} и близок к возвращению"
+
+    # Робертсон ("does not require surgery and will be reevaluated in a few weeks")
+    elif "reevaluated" in low or "re-evaluated" in low:
+        event_type = "reevaluate"
+        if "a few weeks" in low or "few weeks" in low:
+            t_str = "через несколько недель"
+        elif "couple of weeks" in low or "couple weeks" in low:
+            t_str = "через пару недель"
+        elif "a week" in low:
+            t_str = "через неделю"
+        else:
+            m_re = re.search(r"in\s+(\d+[\-\d]*\s*(?:days?|weeks?|months?))", low)
+            t_str = f"через {_translate_period(m_re.group(1))}" if m_re else "через некоторое время"
+        surg_prefix = "операция не требуется, " if "not require surgery" in low or "no surgery" in low else ""
+        emoji, act = "⏳", f"{surg_prefix}повторное обследование {t_str}"
+
+    # Шансы на возвращение и ледовые тренировки
+    elif any(k in low for k in [
         "chance to return", "could return", "hopeful to return", "hopes to return",
-        "targeting a return", "aiming to return", "hopes to play"
+        "targeting a return", "aiming to return", "hopes to play", "nearing a return", "close to returning"
     ]):
         event_type = "chance_return"
         if "end of the week" in low:
@@ -458,7 +502,7 @@ def build_telegram_post(
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
 
-    # ==================== 3. ДОПОЛНИТЕЛЬНЫЕ СТАТУСЫ ====================
+    # ==================== 3. ДОПОЛНИТЕЛЬНЫЕ СТАТУСЫ (СРОКИ / ВЫЕЗД / ДОПУСК) ====================
     elif "another week" in low and ("sidelined" in low or "out" in low):
         event_type, emoji, act = "out_another_week", "⛔️", "не сыграет в течение еще одной недели"
 
@@ -471,20 +515,27 @@ def build_telegram_post(
     elif "cleared to return" in low:
         event_type, emoji, act = "cleared_return", "✅", "возвращается в основной состав"
 
-    elif any(k in low for k in ["will not travel", "won't travel", "not travel", "not traveling"]) and "road trip" in low:
-        event_type, emoji, act = "no_travel_trip", "⛔️", "не полетит с командой на предстоящую выездную серию"
+    # Типпетт и Кейн (не летит на выездную серию) + Свейман (не едет на выездной матч)
+    elif any(k in low for k in ["will not travel", "won't travel", "not expected to travel", "not travel", "not traveling"]):
+        if "road trip" in low:
+            event_type, emoji, act = "no_travel_trip", "⛔️", "не полетит с командой на предстоящую выездную серию"
+        else:
+            event_type, emoji, act = "no_travel_game", "⛔️", f"не поедет с командой на матч{day_str}"
 
-    # ==================== 4. ПРОПУСК МАТЧА ====================
+    # ==================== 4. ПРОПУСК МАТЧА (ВАСИЛЕВСКИЙ, ДЖЕРРИ, ДОС, ХЯМЕЭНАХО) ====================
     elif any(k in low for k in [
         "remain out", "is out", "will be out", "expected to be out", "likely to be out",
         "slated to be out", "set to be out", "will not play", "won't play",
-        "will not suit up", "won't suit up", "ruled out", "sidelined with", "out tonight"
+        "will not suit up", "won't suit up", "ruled out", "sidelined with", "out tonight",
+        "remain sidelined", "remains sidelined", "will not be available", "won't be available",
+        "is unavailable", "not expected to join", "will not join", "won't join",
+        "come out of the", "coming out of the"
     ]):
         event_type = "out"
         dt = " (day-to-day)" if "day-to-day" in low else ""
         emoji, act = "⛔", f"не сыграет{day_next_str}{dt}"
 
-    # ==================== 5. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ / ОПЦИЯ ====================
+    # ==================== 5. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ / ТКАЧАК И МАРШАНД ====================
     elif "scratch" in low or "press box" in low:
         event_type, emoji, act = "scratch", "❌", f"останется в запасе{day_next_str}"
 
@@ -497,16 +548,17 @@ def build_telegram_post(
     elif "is an option" in low or "an option" in low:
         event_type, emoji, act = "option_to_play", "✅", f"возможно сыграет{day_next_str}"
 
+    # Коглан ("draws into the lineup"), Марчмент, Робертсон, Зуб
     elif (
         any(k in low for k in [
-            "draw back into", "return to the lineup", "re-enter the lineup",
-            "enter the lineup", "draw into", "draw in", "back in",
+            "draw back into", "draws back into", "return to the lineup", "re-enter the lineup",
+            "enter the lineup", "draw into", "draws into", "draw in", "draws in", "back in",
             "will return", "will likely return", "likely return", "expected to return",
             "set to return", "slated to return", "projected to return",
             "likely to return", "returns vs", "returns on",
             "expected back", "likely back", "should be back"
         ])
-        or re.search(r"\b(?:back\s+(?:in|on)|returns?\s+to)\s+(?:the\s+|[\w\.\'\-]+\s+)*lineup\b", low)
+        or re.search(r"\b(?:back\s+(?:in|on)|returns?\s+to|draws?\s+(?:back\s+)?into)\s+(?:the\s+|[\w\.\'\-]+\s+)*lineup\b", low)
     ):
         event_type = "lineup_return"
         if any(w in low for w in ["likely", "expected", "projected", "should be"]):
@@ -514,17 +566,18 @@ def build_telegram_post(
         else:
             emoji, act = "🟢", f"возвращается в состав{day_next_str}"
 
+    # Ткачак, Маршанд ("will take warmups ... and should play")
     elif any(k in low for k in [
         "expected to play", "likely to play", "will likely play", "slated to play", "set to play",
-        "expected to be available", "likely to be available", "probable to play", "is probable"
+        "should play", "expected to be available", "likely to be available", "probable to play", "is probable"
     ]):
         event_type, emoji, act = "will_play_probable", "✅", f"вероятно сыграет{day_next_str}"
 
     elif any(k in low for k in ["will play", "will be available", "available to play", "cleared to play", "in the lineup"]):
         event_type, emoji, act = "will_play", "✅", f"сыграет{day_next_str}"
 
-    # ==================== 6. СТАРТОВЫЕ ВРАТАРИ ====================
-    elif is_goalie and (category == "Goalie Start" or any(k in low for k in ["start", "crease", "in net", "pipes", "warmup", "skate", "ice", "off", "first"])):
+    # ==================== 6. СТАРТОВЫЕ ВРАТАРИ (НЕ СРАБАТЫВАЕТ ПРИ КАТЕГОРИИ INJURY!) ====================
+    elif is_goalie and category != "Injury" and (category == "Goalie Start" or any(k in low for k in ["start", "crease", "in net", "pipes", "warmup", "morning skate", "first goalie off", "led the"])):
         if any(x in low for x in [
             "starter's crease", "starter crease", "morning skate", "warmup", "first goalie off", "led the"
         ]):
@@ -554,24 +607,38 @@ def build_telegram_post(
             event_type = "ir_activated"
             emoji, act = "✅", f"активирован из списка травмированных{day_str}"
 
-    # ==================== 8. СРОКИ ТРАВМЫ И ОПЕРАЦИИ ====================
-    elif any(k in low for k in ["will miss", "expected to miss", "out for", "miss the remainder", "out indefinitely"]):
-        m = re.search(r"(?:will miss|expected to miss|out for)\s+(?:at least\s+)?(?:the next\s+)?(\d+[\-\+\d\s]*(?:to\s+\d+\s*)?(?:days?|weeks?|months?))", low)
-        if m:
-            period = _translate_period(m.group(1))
+    # ==================== 8. СРОКИ ТРАВМЫ И ОПЕРАЦИИ (ПЕСЧЕ, КОВАЧЕВИЧ, ВОРОНКОВ, ХОЛЬМБЕРГ, ЭКЛУНД) ====================
+    elif any(k in low for k in ["will miss", "expected to miss", "out for", "miss the remainder", "out indefinitely", "weeks away", "months away", "days away"]):
+        # Заменяем слова 'one'..'eight' на цифры для удобного парсинга ("one more week" -> "1 more week")
+        low_num = low
+        for w, num in NUM_WORDS.items():
+            low_num = re.sub(rf"\b{w}\b(?=\s+(?:more\s+)?(?:days?|weeks?|months?))", str(num), low_num)
+
+        m_month = re.search(r"rest of\s+(january|february|march|april|may|june|july|august|september|october|november|december)", low)
+        m_period = re.search(r"(?:will miss|expected to miss|out for|remains|is)\s+(?:at least\s+)?(?:the next\s+)?(\d+(?:[\-\+\s]*to[\-\s]*\d+|\s*-\s*\d+|\+)?\s*(?:more\s+)?(?:days?|weeks?|months?))", low_num)
+        m_away = re.search(r"(\d+(?:\s*-\s*\d+|\+)?\s*(?:days?|weeks?|months?))\s+away", low_num)
+
+        if m_month:
+            m_ru = MONTHS_GENITIVE.get(m_month.group(1), m_month.group(1))
+            event_type = "out_month"
+            emoji, act = "🚫", f"пропустит остаток {m_ru}"
+        elif m_period or m_away:
+            raw_p = m_period.group(1) if m_period else m_away.group(1)
+            period = _translate_period(raw_p)
             event_type = "injury_miss_period"
+            at_least = "как минимум " if "at least" in low else ("ещё " if m_away else "")
             if "surgery" in low:
-                emoji, act = "⚠️", f"перенёс операцию и пропустит {period}"
+                emoji, act = "⚠️", f"перенёс операцию и пропустит {at_least}{period}"
             else:
-                emoji, act = "⚠️", f"пропустит {period}"
+                emoji, act = "⚠️", f"пропустит {at_least}{period}"
         elif any(k in low for k in ["remainder", "rest of the season", "for the season"]):
             event_type = "out_season"
             emoji, act = "⛔", "перенёс операцию и выбыл до конца сезона" if "surgery" in low else "выбыл до конца сезона"
         elif "out indefinitely" in low:
             event_type, emoji, act = "out_indefinitely", "⚠️", "выбыл на неопределенный срок"
 
-    # ==================== 9. СПИСОК ТРАВМИРОВАННЫХ (IR / LTIR) ====================
-    elif any(k in low for k in ["placed on ir", "placed on ltir", "moved to ltir", "moved to long-term injured reserve", "placed on injured reserve", "on injured reserve", "to ltir"]):
+    # ==================== 9. СПИСОК ТРАВМИРОВАННЫХ (IR / LTIR — В Т.Ч. С ИМЕНЕМ ПОСЕРЕДИНЕ!) ====================
+    elif re.search(r"\b(?:placed|places|moved|moves)\b.+?\bon\s+(?:long-term\s+)?(?:ir|ltir|injured reserve)\b", low) or any(k in low for k in ["on injured reserve", "to ltir"]):
         if "ltir" in low or "long-term" in low:
             event_type, emoji, act = "ir_placed", "🚫", f"внесен в долгосрочный список травмированных (LTIR){day_str}"
         else:
