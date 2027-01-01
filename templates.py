@@ -98,7 +98,6 @@ CATEGORY_HEADERS = {
     "trade", "signing", "waiver move", "roster moves", "source:"
 }
 
-# Типы событий, при которых характер травмы/причины В СКОБКАХ выводится обязательно
 SHOW_INJURY_EVENTS = {
     "out", "gtd", "left_game", "injury_miss_period", "week_to_week",
     "ir_placed", "chance_return", "practice_skating", "practice_contact",
@@ -331,8 +330,16 @@ def extract_farm_team(text: str, action: str = "from") -> str:
         m = re.search(r"(?:to|at|report to|sent down to)\s+(?:the\s+)?([A-Za-z0-9\s\.\/\-]+?)(?:\s*\((?:AHL|ECHL|OHL|WHL)\)|[\.\n$])", text, re.I)
     if m:
         name = m.group(1).strip()
-        name = re.sub(r"^(loan on|loan to|assignment to)\s+", "", name, flags=re.I)
-        return name
+        # Очищаем служебные слова и фразы вроде "his conditioning loan with "
+        name = re.sub(
+            r"^(?:(?:his|her|a|the)\s+)?(?:conditioning\s+(?:loan|stint|assignment)|loan\s+(?:stint|on|to|with)|assignment\s+to|loan)\s*(?:with|at|in|from|to|on)?\s*(?:the\s+)?",
+            "",
+            name,
+            flags=re.I
+        ).strip()
+        name = re.sub(r"^the\s+", "", name, flags=re.I).strip()
+        if name:
+            return name
     return "фарм-клуб"
 
 def filter_unique_trades(posts_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -455,7 +462,6 @@ def build_telegram_post(
         surg_prefix = "операция не требуется, " if "not require surgery" in low or "no surgery" in low else ""
         emoji, act = "⏳", f"{surg_prefix}повторное обследование {t_str}"
 
-    # Остлунд ("has a chance to travel on Buffalo's upcoming road trip")
     elif "road trip" in low and any(k in low for k in ["chance to travel", "could travel", "might travel", "possibility to travel"]):
         event_type, emoji, act = "chance_travel_trip", "✅", "может поехать в предстоящую выездную серию"
 
@@ -493,7 +499,6 @@ def build_telegram_post(
         event_type = "left_game"
         emoji, act = "🚑", f"получил повреждение{day_str} и досрочно покинул площадку"
 
-    # Кучеров и любые дисквалификации/отстранения
     elif "suspended" in low:
         event_type = "suspended"
         m_susp = re.search(r"(\d+)\s+games?", low)
@@ -539,7 +544,7 @@ def build_telegram_post(
         dt = " (day-to-day)" if "day-to-day" in low else ""
         emoji, act = "⛔", f"не сыграет{day_next_str}{dt}"
 
-    # ==================== 5. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ (АБРУЗЗЕЗЕ, ПЕЛЛЕТЬЕ, ЛУУККОНЕН!) ====================
+    # ==================== 5. ЗВЕНЬЯ: ЗАПАС / ВОЗВРАЩЕНИЕ / СЫГРАЕТ ====================
     elif "scratch" in low or "press box" in low:
         event_type, emoji, act = "scratch", "❌", f"останется в запасе{day_next_str}"
 
@@ -608,7 +613,8 @@ def build_telegram_post(
         if any(k in low for k in ["assigned", "loaned", "reassigned", "sent down"]):
             event_type = "ir_activated_assigned"
             dest = extract_farm_team(clean, action="to")
-            emoji, act = "✅", f"активирован из списка травмированных и отправлен в {dest} (AHL)"
+            cond_str = " для набора формы" if "conditioning" in low else ""
+            emoji, act = "✅", f"активирован из списка травмированных и отправлен в {dest} (AHL){cond_str}"
         elif "will play" in low or "play" in low:
             event_type = "ir_activated_play"
             emoji, act = "✅", f"активирован из списка травмированных и сыграет{day_next_str}"
@@ -661,16 +667,18 @@ def build_telegram_post(
         else:
             event_type, emoji, act = "club_debut", "⭐️", f"проведёт свой дебютный матч за клуб{day_next_str}"
 
-    # ==================== 11. ВЫЗОВЫ И ССЫЛКИ В АХЛ ====================
+    # ==================== 11. ВЫЗОВЫ И ССЫЛКИ В АХЛ (С ОЧИСТКОЙ CONDITIONING LOAN!) ====================
     elif "recalled" in low or "called up" in low:
         event_type = "recalled"
         farm = extract_farm_team(clean, action="from")
-        emoji, act = "🚀", f"вызван из {farm} (AHL)"
+        cond_str = " после набора формы" if "conditioning" in low else ""
+        emoji, act = "🚀", f"вызван из {farm} (AHL){cond_str}"
 
     elif any(k in low for k in ["assigned", "loaned", "reassigned", "sent down"]):
         event_type = "assigned"
         dest = extract_farm_team(clean, action="to")
-        emoji, act = "⬇️", f"отправлен в {dest} (AHL)"
+        cond_str = " для набора формы" if "conditioning" in low else ""
+        emoji, act = "⬇️", f"отправлен в {dest} (AHL){cond_str}"
 
     # ==================== 12. ДРАФТ ОТКАЗОВ (WAIVERS) ====================
     elif category == "Waiver Move" or any(k in low for k in ["waiver", "waivers"]):
